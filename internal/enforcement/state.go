@@ -237,7 +237,6 @@ func ForceEnforcement(cfg *config.Config) {
 
 	// Re-apply runtime-only additions that were never written to disk.
 	mergeRuntimeDomains(freshCfg)
-	freshCfg.Content.Keywords = cfg.Content.Keywords // may have been modified via -add-keyword
 
 	InitialEnforcement(freshCfg)
 }

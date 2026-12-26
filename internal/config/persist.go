@@ -1,7 +1,7 @@
 package config
 
 // Input validation for names accepted over the socket protocol. Runtime
-// commands (-block, -block-app, -add-keyword) apply their changes in memory
+// commands (-block, -block-app) apply their changes in memory
 // only; nothing here writes the config file, so the installed config
 // (/etc/glocker/config.yaml) stays the single source of truth.
 

@@ -327,14 +327,6 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 			} else {
 				conn.Write([]byte("ERROR: syncer is not running (sync disabled, or encryption key unusable)\n"))
 			}
-		case "add-keyword":
-			if len(parts) != 2 {
-				conn.Write([]byte("ERROR: Invalid format. Use 'add-keyword:keywords'\n"))
-				return
-			}
-			keywords := strings.TrimSpace(parts[1])
-			conn.Write([]byte("OK: Add keyword request received\n"))
-			go processAddKeywordRequest(cfg, keywords)
 		case "uninstall":
 			if len(parts) != 2 {
 				conn.Write([]byte("ERROR: Invalid format. Use 'uninstall:reason[:note]'\n"))
@@ -429,27 +421,6 @@ func processLockRequest(cfg *config.Config) {
 		enforcement.SetSudoForceLocked(true) // so -status shows the forced lock
 		log.Println("✓ Sudoers access locked")
 	}
-}
-
-// processAddKeywordRequest adds keywords to both URL and content keyword lists.
-func processAddKeywordRequest(cfg *config.Config, keywordsStr string) {
-	slog.Debug("Processing add-keyword request", "keywords", keywordsStr)
-
-	keywords := strings.Split(keywordsStr, ",")
-	for _, keyword := range keywords {
-		keyword = strings.TrimSpace(keyword)
-		if keyword == "" {
-			continue
-		}
-
-		// Add to both URL and content keywords
-		cfg.Content.Keywords.URLKeywords = append(cfg.Content.Keywords.URLKeywords, keyword)
-		cfg.Content.Keywords.ContentKeywords = append(cfg.Content.Keywords.ContentKeywords, keyword)
-
-		log.Printf("KEYWORD ADDED: %s", keyword)
-	}
-
-	// TODO: Persist to config file and broadcast to SSE clients
 }
 
 // processUninstallRequest handles the uninstallation process.

@@ -85,7 +85,7 @@ func printGroupedUsage() {
 	}{
 		{"Status & info", []string{"status", "info", "version"}},
 		{"Setup & lifecycle", []string{"init", "install", "edit", "uninstall", "note", "purge", "connect", "force"}},
-		{"Runtime controls", []string{"focus", "pause", "resume", "block", "block-app", "add-keyword", "panic", "lock"}},
+		{"Runtime controls", []string{"focus", "pause", "resume", "block", "block-app", "panic", "lock"}},
 		{"Sync", []string{"resync"}},
 		{"Diagnostics", []string{"check"}},
 	}
@@ -100,7 +100,7 @@ func printGroupedUsage() {
 			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
 				left += " <value>"
 			}
-			fmt.Fprintf(out, "  %-20s %s\n", left, f.Usage)
+			fmt.Fprintf(out, "  %-19s %s\n", left, f.Usage)
 		}
 		fmt.Fprintln(out)
 	}
@@ -109,30 +109,29 @@ func printGroupedUsage() {
 func main() {
 	// Parse command-line flags
 	installFlag := flag.Bool("install", false, "Install glocker as a system service")
-	initFlag := flag.Bool("init", false, "Generate a starting config from the sample: fills in your login (and optional hosted dashboard + buddy email), keeping the sample's comments. Won't overwrite an existing config. Run as a normal user, before -install; after install, change settings with -edit.")
-	editFlag := flag.Bool("edit", false, "Edit the installed config in a terminal UI. Saving needs sudo and is refused while focus is active (pause first); without sudo it opens read-only. Saving restarts glocker.")
+	initFlag := flag.Bool("init", false, "Generate conf/conf.yaml from the sample (won't overwrite)")
+	editFlag := flag.Bool("edit", false, "Edit installed config (requires sudo; blocked during active focus)")
 	confFlag := flag.String("conf", "conf/conf.yaml", "source config for -install (its dir also holds conf.d/); lets the config live outside the source tree")
 	replaceConfigFlag := flag.Bool("replace-config", false, "With -install: replace an installed config with -conf without asking (the tarball installer passes it after the user picks a fresh config in -init)")
-	uninstallReason := flag.String("uninstall", "", "Uninstall Glocker and revert all changes (provide reason)")
-	uninstallNote := flag.String("note", "", "Optional free-form note to attach to -uninstall (e.g. context for the reason)")
+	uninstallReason := flag.String("uninstall", "", "Uninstall glocker and revert changes (provide reason)")
+	uninstallNote := flag.String("note", "", "Optional note for -uninstall")
 	daemonFlag := flag.Bool("daemon", false, "Run as daemon (for systemd service)")
 	usageAgentFlag := flag.Bool("usage-agent", false, "internal: uid-dropped usage capture agent (spawned by the daemon; not for direct use)")
-	statusFlag := flag.Bool("status", false, "Show runtime status (focus state, violations, panic mode)")
-	infoFlag := flag.Bool("info", false, "Show configuration info (domains, programs, sudo, keywords)")
-	blockHosts := flag.String("block", "", "Comma-separated list of hosts to add in memory to the block list for the active or next focus session")
-	blockApps := flag.String("block-app", "", "Comma-separated list of programs to add in memory to the forbidden-programs list for the active or next focus session")
-	addKeyword := flag.String("add-keyword", "", "Comma-separated list of keywords to add in memory (legacy; browser extension install was removed)")
-	panicFlag := flag.Bool("panic", false, "Enter panic mode: suspend the system for panic.duration minutes, re-suspending on early wake")
-	focusFlag := flag.String("focus", "", "Start a focus session for a duration (e.g. 30m, 45m, 8h, 8h30m, or permanent)")
-	pauseFlag := flag.String("pause", "", "Pause an active focus session (e.g. 15m, or permanent to stop focus); gated by mindful challenge")
-	resumeFlag := flag.Bool("resume", false, "End a timed focus pause early (shifts deadline forward only by actual time paused)")
-	lockFlag := flag.Bool("lock", false, "Immediately lock sudoers access outside focus until restart or reconciliation")
-	resyncFlag := flag.Bool("resync", false, "Re-push all local records to glockpeek (backfill), overwriting its copies — use after a fix like enabling encryption for a field. Watch it with `glocker -status`.")
-	checkFlag := flag.Bool("check", false, "Read-only preflight + audit (run as root): required capabilities (systemd, visudo, …) AND bypass/recovery routes (blanket sudo grants, wheel/sudo membership, root login, SSH root, autologin).")
-	connectFlag := flag.Bool("connect", false, "Connect this machine to your dashboard's encryption: fetch your key vault, unlock it with your passphrase, and install the key so synced data is end-to-end encrypted")
-	connectForce := flag.Bool("force", false, "With -connect: replace an existing key even if it differs from your vault (WARNING: makes data encrypted under the old key unreadable)")
-	purgeFlag := flag.Bool("purge", false, "With -uninstall: also remove the glockdoc watchdog + its schedule (timer/cron). Alone: clean up a leftover watchdog from an earlier uninstall.")
-	versionFlag := flag.Bool("version", false, "Show version information")
+	statusFlag := flag.Bool("status", false, "Show focus state, violations, and panic mode")
+	infoFlag := flag.Bool("info", false, "Show configured domains, programs, and sudo mode")
+	blockHosts := flag.String("block", "", "Add domains in memory for active/next focus (comma-separated)")
+	blockApps := flag.String("block-app", "", "Add programs in memory for active/next focus (comma-separated)")
+	panicFlag := flag.Bool("panic", false, "Suspend the machine for panic.duration minutes")
+	focusFlag := flag.String("focus", "", "Start focus (e.g. 30m, 8h30m, or permanent)")
+	pauseFlag := flag.String("pause", "", "Pause focus (e.g. 15m, or permanent to stop); mindful-gated")
+	resumeFlag := flag.Bool("resume", false, "End a timed pause early")
+	lockFlag := flag.Bool("lock", false, "Lock sudoers outside focus until restart")
+	resyncFlag := flag.Bool("resync", false, "Re-push all local records to glockpeek")
+	checkFlag := flag.Bool("check", false, "Read-only preflight and bypass audit (run as root)")
+	connectFlag := flag.Bool("connect", false, "Fetch and install end-to-end encryption key from glockpeek")
+	connectForce := flag.Bool("force", false, "With -connect: replace an existing encryption key")
+	purgeFlag := flag.Bool("purge", false, "Remove the glockdoc watchdog (alone or with -uninstall)")
+	versionFlag := flag.Bool("version", false, "Show version")
 
 	flag.Usage = printGroupedUsage
 	flag.Parse()
@@ -477,27 +476,6 @@ func main() {
 
 		log.Printf("Response: %s", strings.TrimSpace(response))
 		log.Println("Programs will be killed on sight during focus sessions.")
-		return
-	}
-
-	if *addKeyword != "" {
-		conn, err := net.Dial("unix", ipc.SocketPath)
-		if err != nil {
-			log.Fatalf("Failed to connect to glocker service: %v", err)
-		}
-		defer conn.Close()
-
-		message := fmt.Sprintf("add-keyword:%s\n", *addKeyword)
-		conn.Write([]byte(message))
-
-		reader := bufio.NewReader(conn)
-		response, err := reader.ReadString('\n')
-		if err != nil {
-			log.Fatalf("Failed to read response: %v", err)
-		}
-
-		log.Printf("Response: %s", strings.TrimSpace(response))
-		log.Println("Keywords will be added to both URL and content keyword lists.")
 		return
 	}
 
