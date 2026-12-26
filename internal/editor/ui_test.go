@@ -26,3 +26,55 @@ func TestViewingDoesNotEdit(t *testing.T) {
 		t.Fatalf("viewing changed the config:\n%s", ch[0].New)
 	}
 }
+
+func TestSectionLayoutAndReasonsPath(t *testing.T) {
+	secs := sections()
+	var sudoSec, mindfulSec *section
+	for _, s := range secs {
+		if s.title == "Lifecycle" {
+			t.Fatal("Lifecycle section should be hidden from the editor UI")
+		}
+		if s.title == "Sudo" {
+			sudoSec = s
+		}
+		if s.title == "Mindful uninstall" {
+			mindfulSec = s
+		}
+	}
+	if sudoSec == nil {
+		t.Fatal("missing Sudo section")
+	}
+	for _, f := range sudoSec.fields {
+		if f.key == "allow_windows" || f.label == "Sudo allowed" {
+			t.Fatalf("Sudo section should not expose %q (%s)", f.label, f.key)
+		}
+	}
+	if mindfulSec == nil {
+		t.Fatal("missing Mindful uninstall section")
+	}
+
+	p := filepath.Join(t.TempDir(), "conf.yaml")
+	raw := "lifecycle:\n  log_file: \"/var/log/glocker/lifecycle.log\"\n  reasons: [\"maintenance\"]\n"
+	must(t, os.WriteFile(p, []byte(raw), 0o644))
+	d, err := Load(p)
+	must(t, err)
+	a := newApp(d, ".new")
+
+	var reasonsField *field
+	for i := range mindfulSec.fields {
+		if mindfulSec.fields[i].key == "reasons" {
+			reasonsField = &mindfulSec.fields[i]
+			break
+		}
+	}
+	if reasonsField == nil {
+		t.Fatal("Mindful uninstall section should contain Uninstall reasons")
+	}
+	rows := a.fieldRows(mindfulSec, *reasonsField)
+	if len(rows) != 1 || rows[0].label != "Uninstall reasons" || rows[0].value != "maintenance" {
+		t.Fatalf("unexpected Uninstall reasons row: %+v", rows)
+	}
+	if len(reasonsField.path) != 1 || reasonsField.path[0] != "lifecycle" {
+		t.Fatalf("Uninstall reasons path = %v, want [lifecycle]", reasonsField.path)
+	}
+}

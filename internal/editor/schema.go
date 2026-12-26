@@ -33,6 +33,7 @@ const (
 
 type field struct {
 	key, label, help string
+	path             []string // optional override of section.path
 	kind             kind
 	unit             string // shown after an int
 	zero             string // shown instead of 0 / an empty value
@@ -95,16 +96,15 @@ func sections() []*section {
 			{key: "keywords.whitelist", label: "Never scanned", kind: kList, zero: "none", help: "Sites the extension never scans or blocks."},
 			{key: "monitoring.log_file", label: "Log file", kind: kStr},
 		}},
-		{title: "Sudo", help: "Sudo is only available inside the allowed windows. This is what makes the rest hard to undo.", path: []string{"sudoers"}, state: enabledState, fields: []field{
-			{key: "enabled", label: "Sudo control", kind: kBool, help: "Restrict sudo to the windows below."},
-			{key: "allow_windows", label: "Sudo allowed", kind: kWindows, zero: "never", opts: []string{"sudo allowed", "sudo blocked"},
-				help: "Outside these times only the restricted sudo line applies."},
+		{title: "Sudo", help: "Controls sudo access with allowed and restricted sudoers lines.", path: []string{"sudoers"}, state: enabledState, fields: []field{
+			{key: "enabled", label: "Sudo control", kind: kBool, help: "Enable sudo control using the lines below."},
 			{kind: kHeader, label: "Advanced"},
-			{key: "allowed_sudoers_line", label: "Allowed line", kind: kStr, validate: notEmpty, help: "sudoers line in effect inside the windows."},
-			{key: "blocked_sudoers_line", label: "Restricted line", kind: kStr, validate: notEmpty, help: "sudoers line in effect outside the windows."},
+			{key: "allowed_sudoers_line", label: "Allowed line", kind: kStr, validate: notEmpty, help: "sudoers line in effect when sudo is allowed."},
+			{key: "blocked_sudoers_line", label: "Restricted line", kind: kStr, validate: notEmpty, help: "sudoers line in effect when sudo is blocked."},
 		}},
-		{title: "Mindful uninstall", help: "`glocker -uninstall` first needs a sentence typed as it is revealed.", path: []string{"mindful_uninstall"}, state: enabledState, fields: []field{
+		{title: "Mindful uninstall", help: "`glocker -uninstall` requires a valid reason and a sentence typed as it is revealed.", path: []string{"mindful_uninstall"}, state: enabledState, fields: []field{
 			{key: "enabled", label: "Typing challenge", kind: kBool, help: "Require the challenge before uninstalling."},
+			{path: []string{"lifecycle"}, key: "reasons", label: "Uninstall reasons", kind: kList, help: "`glocker -uninstall` must give one of these."},
 			{kind: kHeader, label: "Tuning"},
 			{key: "interval_ms", label: "Reveal every", kind: kInt, unit: " ms", zero: dflt(config.DefaultMindfulIntervalMs), help: "Time between revealed characters."},
 			{key: "deadline_ms", label: "Miss after", kind: kInt, unit: " ms", zero: dflt(config.DefaultMindfulDeadlineMs), help: "A character not typed within this resets the challenge."},
@@ -113,10 +113,6 @@ func sections() []*section {
 			{key: "recency_hours", label: "Repeat window", kind: kInt, unit: " h", zero: dflt(config.DefaultMindfulRecencyHours), help: "An uninstall within this many hours of the last counts as a repeat."},
 			{key: "recent_lines", label: "Sentences on repeat", kind: kInt, zero: dflt(config.DefaultMindfulRecentLines), help: "Sentences to type on a repeat uninstall."},
 			{key: "sentences", label: "Custom sentences", kind: kList, zero: "built-in", help: "Your own sentence pool. Empty uses the built-in one."},
-		}},
-		{title: "Lifecycle", help: "Install and uninstall records.", path: []string{"lifecycle"}, fields: []field{
-			{key: "reasons", label: "Uninstall reasons", kind: kList, help: "`glocker -uninstall` must give one of these."},
-			{key: "log_file", label: "Log file", kind: kStr},
 		}},
 		{title: "Violations", help: "Too many blocked attempts in a short time runs a command, usually a screen lock.", path: []string{"violation_tracking"}, state: enabledState, fields: []field{
 			{key: "enabled", label: "Violation tracking", kind: kBool},
@@ -192,7 +188,11 @@ func (a *app) fieldRows(s *section, f field) []row {
 	}
 	keys := strings.Split(f.key, ".")
 	leaf := keys[len(keys)-1]
-	parentPath := append(append([]string{}, s.path...), keys[:len(keys)-1]...)
+	basePath := s.path
+	if len(f.path) > 0 {
+		basePath = f.path
+	}
+	parentPath := append(append([]string{}, basePath...), keys[:len(keys)-1]...)
 	get := func() *yaml.Node { return path(a.doc.cfg(), parentPath...) }
 	mk := func() *yaml.Node { return ensurePath(a.doc.cfg(), parentPath...) }
 	m := get()
