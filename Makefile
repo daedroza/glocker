@@ -56,10 +56,12 @@ edit-dev: ## Run the -edit editor on conf/conf.yaml without root (saves to <file
 
 install: build-all ## Rebuild and reinstall (in-place; stops+swaps+restarts the daemon)
 	sudo ./glocker -install
+	@id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."
 
 
 full-install: build-all update-blocklists ## Rebuild, update blocklists, and reinstall
 	sudo ./glocker -install
+	@id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."
 
 
 # update-blocklists is a step of full-install; not surfaced in `make help`.
