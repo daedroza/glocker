@@ -427,3 +427,41 @@ func TestGetDomainsToBlock_MultipleConditions(t *testing.T) {
 		t.Error("wrongday.com should not be blocked (wrong day)")
 	}
 }
+
+func TestInitialEnforcement_CleansHostsWhenDomainsDisabled(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	origBackup := config.HostsBackupPath
+	config.HostsBackupPath = filepath.Join(dir, "hosts.orig")
+	t.Cleanup(func() { config.HostsBackupPath = origBackup })
+
+	stale := "127.0.0.1 localhost\n\n" + config.HostsMarkerStart + "\n127.0.0.1 youtube.com\n::1 youtube.com\n"
+	if err := os.WriteFile(hostsPath, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Domains: config.DomainsConfig{
+			Enabled:   false,
+			HostsPath: hostsPath,
+			List:      []config.Domain{{Name: "youtube.com"}},
+		},
+	}
+
+	InitialEnforcement(cfg)
+
+	got, err := os.ReadFile(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), config.HostsMarkerStart) || strings.Contains(string(got), "youtube.com") {
+		t.Fatalf("expected stale glocker block to be removed, got:\n%s", got)
+	}
+	if !strings.Contains(string(got), "127.0.0.1 localhost") {
+		t.Fatalf("expected original hosts entry to be preserved, got:\n%s", got)
+	}
+	_, blockedCount, _ := GetEnforcementState()
+	if blockedCount != 0 {
+		t.Errorf("expected blockedCount 0 when disabled, got %d", blockedCount)
+	}
+}

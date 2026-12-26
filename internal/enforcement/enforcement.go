@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"glocker/internal/config"
+	"glocker/internal/sudoplan"
 )
 
 // RunOnce performs a single enforcement cycle, applying all configured blocking mechanisms.
@@ -17,16 +18,20 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 	// Clean up expired temporary unblocks
 	CleanupExpiredUnblocks(now)
 
-	blockedDomains := GetDomainsToBlock(cfg, now)
-	slog.Debug("Domains to block determined", "count", len(blockedDomains))
-
 	if cfg.Domains.Enabled {
+		blockedDomains := GetDomainsToBlock(cfg, now)
+		slog.Debug("Domains to block determined", "count", len(blockedDomains))
 		slog.Debug("Updating hosts file", "enabled", true)
 		if err := UpdateHosts(cfg, blockedDomains, dryRun); err != nil {
 			log.Printf("ERROR updating hosts: %v", err)
 		}
 	} else {
-		slog.Debug("Hosts file management disabled")
+		slog.Debug("Hosts file management disabled; cleaning any stale entries")
+		if !dryRun {
+			if err := CleanupHostsFile(cfg); err != nil {
+				log.Printf("ERROR cleaning hosts file: %v", err)
+			}
+		}
 	}
 
 	if cfg.Sudoers.Enabled {
@@ -36,6 +41,15 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 		}
 	} else {
 		slog.Debug("Sudoers management disabled")
+		if !dryRun {
+			if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
+				if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
+					log.Printf("ERROR restoring allowed sudoers line: %v", err)
+				} else {
+					SetSudoForceLocked(false)
+				}
+			}
+		}
 	}
 
 	if cfg.Programs.Enabled {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"glocker/internal/config"
+	"glocker/internal/enforcement"
 	"glocker/internal/sudoplan"
 	"glocker/internal/utils"
 )
@@ -25,7 +26,7 @@ func RestoreSystemChanges(cfg *config.Config) error {
 
 	// Clean up hosts file
 	log.Println("Restoring hosts file...")
-	if err := cleanupHostsFile(cfg); err != nil {
+	if err := enforcement.CleanupHostsFile(cfg); err != nil {
 		log.Printf("   Warning: couldn't clean hosts file: %v", err)
 	} else {
 		log.Println("✓ Hosts file restored")
@@ -182,36 +183,6 @@ func PurgeWatchdog() {
 	} else {
 		log.Printf("✓ Removed %s", config.GlockdocInstallPath)
 	}
-}
-
-// cleanupHostsFile removes the glocker section from the hosts file.
-func cleanupHostsFile(cfg *config.Config) error {
-	hostsPath := cfg.Domains.HostsPath
-	if hostsPath == "" {
-		hostsPath = "/etc/hosts"
-	}
-
-	// Read current hosts file
-	content, err := os.ReadFile(hostsPath)
-	if err != nil {
-		return fmt.Errorf("reading hosts file: %w", err)
-	}
-
-	lines := strings.Split(string(content), "\n")
-	var newLines []string
-
-	// Remove everything after glocker start marker
-	for _, line := range lines {
-		if strings.Contains(line, config.HostsMarkerStart) {
-			// Stop processing once we hit the start marker
-			break
-		}
-		newLines = append(newLines, line)
-	}
-
-	// Write cleaned content
-	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(hostsPath, []byte(newContent), 0644)
 }
 
 // restoreSudoers restores the sudoers file from backup or replaces blocked line with allowed line.

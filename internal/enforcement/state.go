@@ -11,6 +11,7 @@ import (
 
 	"glocker/internal/config"
 	"glocker/internal/state"
+	"glocker/internal/sudoplan"
 	"glocker/internal/utils"
 )
 
@@ -71,38 +72,39 @@ func InitialEnforcement(cfg *config.Config) {
 	now := time.Now()
 	log.Printf("Performing initial enforcement at %s", now.Format("2006-01-02 15:04:05"))
 
-	// Cache the list of domains with time windows (small list, typically <10)
-	// Domains without time windows are always blocked by default, so we only cache time-windowed domains
-	var timeWindowDomains []config.Domain
-	unblockableDomains := make(map[string]bool)
-	configDomainNames := make(map[string]bool)
-	for _, domain := range cfg.Domains.List {
-		configDomainNames[domain.Name] = true
-		if len(domain.BlockWindows) > 0 {
-			timeWindowDomains = append(timeWindowDomains, domain)
-		}
-		if domain.Unblockable {
-			unblockableDomains[domain.Name] = true
-		}
-	}
-	enforcementState.mu.Lock()
-	enforcementState.timeWindowDomains = timeWindowDomains
-	enforcementState.unblockableDomains = unblockableDomains
-	enforcementState.configDomainNames = configDomainNames
-	enforcementState.mu.Unlock()
-	log.Printf("Cached %d domains with time windows for state tracking", len(timeWindowDomains))
-	log.Printf("Cached %d unblockable domains", len(unblockableDomains))
-	log.Printf("Cached %d total domain names from config", len(configDomainNames))
-
 	// Clean up expired temporary unblocks
 	CleanupExpiredUnblocks(now)
 
-	// Get domains to block
-	blockedDomains := GetDomainsToBlock(cfg, now)
-	log.Printf("Initial enforcement: %d domains to block", len(blockedDomains))
-
-	// Build and write hosts file
+	var timeWindowState map[string]bool
 	if cfg.Domains.Enabled {
+		// Cache the list of domains with time windows (small list, typically <10)
+		// Domains without time windows are always blocked by default, so we only cache time-windowed domains
+		var timeWindowDomains []config.Domain
+		unblockableDomains := make(map[string]bool)
+		configDomainNames := make(map[string]bool)
+		for _, domain := range cfg.Domains.List {
+			configDomainNames[domain.Name] = true
+			if len(domain.BlockWindows) > 0 {
+				timeWindowDomains = append(timeWindowDomains, domain)
+			}
+			if domain.Unblockable {
+				unblockableDomains[domain.Name] = true
+			}
+		}
+		enforcementState.mu.Lock()
+		enforcementState.timeWindowDomains = timeWindowDomains
+		enforcementState.unblockableDomains = unblockableDomains
+		enforcementState.configDomainNames = configDomainNames
+		enforcementState.mu.Unlock()
+		log.Printf("Cached %d domains with time windows for state tracking", len(timeWindowDomains))
+		log.Printf("Cached %d unblockable domains", len(unblockableDomains))
+		log.Printf("Cached %d total domain names from config", len(configDomainNames))
+
+		// Get domains to block
+		blockedDomains := GetDomainsToBlock(cfg, now)
+		log.Printf("Initial enforcement: %d domains to block", len(blockedDomains))
+
+		// Build and write hosts file
 		if err := UpdateHosts(cfg, blockedDomains, false); err != nil {
 			log.Printf("ERROR updating hosts: %v", err)
 		} else {
@@ -115,37 +117,63 @@ func InitialEnforcement(cfg *config.Config) {
 				log.Printf("Hosts file checksum stored: %s", hash[:16])
 			}
 		}
+
+		// Build time window state BEFORE acquiring lock to avoid deadlock
+		// (buildTimeWindowState also acquires RLock on the same mutex)
+		timeWindowState = buildTimeWindowState(now)
+
+		// Clear the large domain list from config to free memory
+		// We've cached time-window domains and have the hosts file checksum
+		// If we need to rebuild, we'll reload config from disk
+		domainCount := len(cfg.Domains.List)
+		cfg.Domains.List = nil
+		log.Printf("Cleared %d domains from memory (kept %d time-window domains cached)", domainCount, len(timeWindowDomains))
+	} else {
+		// Reconcile downward: strip any stale glocker block left in hosts when
+		// domain blocking was turned off between restarts.
+		if err := CleanupHostsFile(cfg); err != nil {
+			log.Printf("ERROR cleaning hosts file while domains are disabled: %v", err)
+		}
+		enforcementState.mu.Lock()
+		enforcementState.timeWindowDomains = nil
+		enforcementState.unblockableDomains = make(map[string]bool)
+		enforcementState.configDomainNames = make(map[string]bool)
+		enforcementState.expectedHostsHash = ""
+		enforcementState.lastBlockedCount = 0
+		enforcementState.mu.Unlock()
+		timeWindowState = make(map[string]bool)
+		cfg.Domains.List = nil
+		log.Println("Initial enforcement: domain blocking disabled (hosts file cleaned)")
 	}
 
 	// Update sudoers
+	sudoersLocked := false
 	if cfg.Sudoers.Enabled {
 		if err := UpdateSudoers(cfg, now, false, false); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
 		}
-		// Store sudoers lock state
-		enforcementState.mu.Lock()
-		enforcementState.lastSudoersLocked = !isSudoersAllowed(cfg, now)
-		enforcementState.mu.Unlock()
+		sudoersLocked = !isSudoersAllowed(cfg, now)
+	} else {
+		// Reconcile downward: if sudo was taken over earlier and sudoers control
+		// is now disabled, restore the allowed line so sudo isn't left stranded.
+		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
+			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
+				log.Printf("ERROR restoring allowed sudoers line while sudoers is disabled: %v", err)
+			} else {
+				SetSudoForceLocked(false)
+			}
+		}
 	}
 
-	// Build time window state BEFORE acquiring lock to avoid deadlock
-	// (buildTimeWindowState also acquires RLock on the same mutex)
-	timeWindowState := buildTimeWindowState(now)
 	tempUnblockCount := len(state.GetTempUnblocks())
 
 	// Store time window state
 	enforcementState.mu.Lock()
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = tempUnblockCount
+	enforcementState.lastSudoersLocked = sudoersLocked
 	enforcementState.lastEnforcement = now
 	enforcementState.mu.Unlock()
-
-	// Clear the large domain list from config to free memory
-	// We've cached time-window domains and have the hosts file checksum
-	// If we need to rebuild, we'll reload config from disk
-	domainCount := len(cfg.Domains.List)
-	cfg.Domains.List = nil
-	log.Printf("Cleared %d domains from memory (kept %d time-window domains cached)", domainCount, len(timeWindowDomains))
 
 	log.Println("Initial enforcement completed")
 }
@@ -170,44 +198,55 @@ func EnforcementCheck(cfg *config.Config) {
 	expectedHostsHash := enforcementState.expectedHostsHash
 	enforcementState.mu.RUnlock()
 
-	// 1. Check if temp unblocks changed
 	currentTempUnblocks := len(state.GetTempUnblocks())
-	if currentTempUnblocks != lastTempUnblockCount {
-		hostsNeedsUpdate = true
-		reason = "temp unblocks changed"
-	}
-
-	// 2. Check if time window state changed for any domain
-	if !hostsNeedsUpdate {
-		currentTimeWindowState := buildTimeWindowState(now)
-		for domain, wasBlocked := range lastTimeWindowState {
-			if currentTimeWindowState[domain] != wasBlocked {
-				hostsNeedsUpdate = true
-				reason = "time window state changed for " + domain
-				break
-			}
+	if cfg.Domains.Enabled {
+		// 1. Check if temp unblocks changed
+		if currentTempUnblocks != lastTempUnblockCount {
+			hostsNeedsUpdate = true
+			reason = "temp unblocks changed"
 		}
-		// Also check for new domains in current state
+
+		// 2. Check if time window state changed for any domain
 		if !hostsNeedsUpdate {
-			for domain := range currentTimeWindowState {
-				if _, exists := lastTimeWindowState[domain]; !exists {
+			currentTimeWindowState := buildTimeWindowState(now)
+			for domain, wasBlocked := range lastTimeWindowState {
+				if currentTimeWindowState[domain] != wasBlocked {
 					hostsNeedsUpdate = true
-					reason = "new domain in time window state"
+					reason = "time window state changed for " + domain
 					break
 				}
 			}
+			// Also check for new domains in current state
+			if !hostsNeedsUpdate {
+				for domain := range currentTimeWindowState {
+					if _, exists := lastTimeWindowState[domain]; !exists {
+						hostsNeedsUpdate = true
+						reason = "new domain in time window state"
+						break
+					}
+				}
+			}
 		}
-	}
 
-	// 3. Check if hosts file was tampered with
-	if !hostsNeedsUpdate && cfg.Domains.Enabled && expectedHostsHash != "" {
-		currentHash, err := computeFileChecksum(cfg.Domains.HostsPath)
-		if err != nil {
-			log.Printf("Warning: couldn't compute hosts checksum: %v", err)
-		} else if currentHash != expectedHostsHash {
-			hostsNeedsUpdate = true
-			reason = "hosts file tampered"
-			log.Printf("TAMPER DETECTED: hosts file checksum mismatch")
+		// 3. Check if hosts file was tampered with
+		if !hostsNeedsUpdate && expectedHostsHash != "" {
+			currentHash, err := computeFileChecksum(cfg.Domains.HostsPath)
+			if err != nil {
+				log.Printf("Warning: couldn't compute hosts checksum: %v", err)
+			} else if currentHash != expectedHostsHash {
+				hostsNeedsUpdate = true
+				reason = "hosts file tampered"
+				log.Printf("TAMPER DETECTED: hosts file checksum mismatch")
+			}
+		}
+	} else if expectedHostsHash != "" {
+		if err := CleanupHostsFile(cfg); err != nil {
+			log.Printf("ERROR cleaning hosts file while domains are disabled: %v", err)
+		} else {
+			enforcementState.mu.Lock()
+			enforcementState.expectedHostsHash = ""
+			enforcementState.lastBlockedCount = 0
+			enforcementState.mu.Unlock()
 		}
 	}
 
@@ -262,7 +301,12 @@ func EnforcementCheck(cfg *config.Config) {
 	}
 
 	// Build time window state BEFORE acquiring lock to avoid deadlock
-	timeWindowState := buildTimeWindowState(now)
+	var timeWindowState map[string]bool
+	if cfg.Domains.Enabled {
+		timeWindowState = buildTimeWindowState(now)
+	} else {
+		timeWindowState = make(map[string]bool)
+	}
 	sudoersLocked := cfg.Sudoers.Enabled && !isSudoersAllowed(cfg, now)
 
 	// Update state

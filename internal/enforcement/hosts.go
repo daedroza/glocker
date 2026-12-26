@@ -121,6 +121,9 @@ func UpdateHosts(cfg *config.Config, domains []string, dryRun bool) error {
 // This is used during uninstallation to restore the original hosts file.
 func CleanupHostsFile(cfg *config.Config) error {
 	hostsPath := cfg.Domains.HostsPath
+	if hostsPath == "" {
+		hostsPath = "/etc/hosts"
+	}
 
 	// Read current hosts file
 	content, err := os.ReadFile(hostsPath)
