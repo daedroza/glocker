@@ -1,6 +1,6 @@
-.PHONY: dev-tarball test-deps build-all init install full-install update-blocklists test release migrate deploy deploy-full deploy-rules sign-extensions deploy-extensions release-extensions sign-firefox-extension deploy-firefox-extension release-firefox-extension sign-chrome-extension deploy-chrome-extension release-chrome-extension db-backup help
+.PHONY: all ensure-init ensure-blocklists dev-tarball test-deps build-all init install full-install update-blocklists test release migrate deploy deploy-full deploy-rules sign-extensions deploy-extensions release-extensions sign-firefox-extension deploy-firefox-extension release-firefox-extension sign-chrome-extension deploy-chrome-extension release-chrome-extension db-backup help
 
-.DEFAULT_GOAL:=help
+.DEFAULT_GOAL:=all
 help: ## display this help message
 	@echo "Please use \`make <target>' where <target> is one of"
 	@perl -nle'print $& if m{^[a-zA-Z_-]+:.*?## .*$$}' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m  %-25s\033[0m %s\n", $$1, $$2}'
@@ -35,38 +35,59 @@ DB_BACKUP_DIR  ?= deploy/backups
 # Set → dump this DB (e.g. managed PG); empty → on-box postgres.
 DB_DSN         ?=
 
+# When invoked via `sudo make`, run repo-writing steps (init, build, blocklists)
+# as the calling user with their real HOME so checkout files and Go caches stay owned by them.
+AS_USER  := $(if $(SUDO_USER),sudo -H -u $(SUDO_USER) env PATH="$$PATH" SUDO_USER="$(SUDO_USER)" DISPLAY="$$DISPLAY" XAUTHORITY="$$XAUTHORITY",)
+RUN_ROOT := $(if $(filter 0,$(shell id -u)),,sudo)
+
 # Fail fast if the Go toolchain is missing — every build target needs it (an
 # -install checks its own system deps at runtime). Not surfaced in help.
 test-deps:
 	@command -v go >/dev/null 2>&1 || { echo "error: Go toolchain not found. Install Go 1.26+ (see README) and retry." >&2; exit 1; }
 
+all: ensure-init ensure-blocklists install ## Init (if needed), fetch blocklists (if missing), build, and install
+
+ensure-init:
+	@if [ ! -f conf/conf.yaml ]; then $(MAKE) init; fi
+
+ensure-blocklists:
+	@if ! ls conf/conf.d/domains-*.yaml >/dev/null 2>&1; then $(MAKE) update-blocklists; fi
+
 # Internal build step (dependency of install / full-install); not surfaced in help.
 build-all: test-deps
-	go build $(GOLDFLAGS) -o glocker ./cmd/glocker
-	go build $(GOLDFLAGS) -o glocklock ./cmd/glocklock
-	go build $(GOLDFLAGS) -o glockpeek ./cmd/glockpeek
-	go build $(GOLDFLAGS) -o glockdoc ./cmd/glockdoc
+	$(AS_USER) go build $(GOLDFLAGS) -o glocker ./cmd/glocker
+	$(AS_USER) go build $(GOLDFLAGS) -o glocklock ./cmd/glocklock
+	$(AS_USER) go build $(GOLDFLAGS) -o glockpeek ./cmd/glockpeek
+	$(AS_USER) go build $(GOLDFLAGS) -o glockdoc ./cmd/glockdoc
 
 
 init: test-deps ## Generate conf/conf.yaml from the sample (fills in your login; keeps comments; won't overwrite)
-	go run ./cmd/glocker -init
+	$(AS_USER) go run ./cmd/glocker -init
 
 edit-dev: ## Run the -edit editor on conf/conf.yaml without root (saves to <file>.new)
 	go run ./cmd/configtui -nogate conf/conf.yaml
 
 install: build-all ## Rebuild and reinstall (in-place; stops+swaps+restarts the daemon)
-	sudo ./glocker -install
-	@id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."
+	$(RUN_ROOT) ./glocker -install
+	@if [ -n "$(SUDO_USER)" ]; then \
+		echo "Note: if your shell lacks the 'glocker' group, run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."; \
+	else \
+		id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."; \
+	fi
 
 
 full-install: build-all update-blocklists ## Rebuild, update blocklists, and reinstall
-	sudo ./glocker -install
-	@id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."
+	$(RUN_ROOT) ./glocker -install
+	@if [ -n "$(SUDO_USER)" ]; then \
+		echo "Note: if your shell lacks the 'glocker' group, run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."; \
+	else \
+		id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."; \
+	fi
 
 
 # update-blocklists is a step of full-install; not surfaced in `make help`.
 update-blocklists:
-	python3 scripts/update_domains.py all
+	$(AS_USER) python3 scripts/update_domains.py all
 
 
 test: ## Run tests
