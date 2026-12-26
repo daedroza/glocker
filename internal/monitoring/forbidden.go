@@ -1,17 +1,30 @@
 package monitoring
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"glocker/internal/config"
 	"glocker/internal/reports"
 	"glocker/internal/state"
 	"glocker/internal/utils"
+)
+
+// Package-level hooks let tests exercise /proc scanning against a fake tree
+// without sending real signals.
+var (
+	procDir    = "/proc"
+	killSignal = syscall.Kill
+	graceWait  = 2 * time.Second
+	gracePoll  = 50 * time.Millisecond
 )
 
 // MonitorForbiddenPrograms continuously monitors and kills forbidden programs based on time windows.
@@ -91,86 +104,156 @@ func isProgramForbidden(program config.ForbiddenProgram, now time.Time) bool {
 	return false
 }
 
-// terminateMatching finds processes whose `comm` contains programName
-// (case-insensitive) and kills them (TERM, then KILL after a grace period),
-// skipping glocker/systemd/kernel/pid 1. It performs no violation tracking,
-// notification, or email — callers layer those on. Returns descriptions of the
-// processes killed and the number of distinct processes that matched.
+// terminateMatching scans /proc for processes matching programName
+// (case-insensitive substring of comm, /proc/<pid>/exe basename, or argv[0]
+// basename), skipping PID 1, our own PID, systemd, and kernel tasks. It sends
+// SIGTERM to all matches first, waits once for them to exit, and sends SIGKILL
+// only to survivors. Returns descriptions of killed processes and match count.
 func terminateMatching(programName string) (killed []string, matched int) {
-	// Use `comm` (kernel task name) for matching — it's the binary basename,
-	// never contains spaces, so paths like "/home/user/GOG Games/.../FTL.amd64"
-	// don't trip up whitespace-based field parsing the way `ps aux` does.
-	cmd := exec.Command("ps", "-eo", "pid=,comm=,args=")
-	output, err := cmd.Output()
-	if err != nil {
-		slog.Debug("Failed to get process list", "error", err)
+	target := strings.ToLower(strings.TrimSpace(programName))
+	if target == "" {
 		return nil, 0
 	}
 
-	lines := strings.Split(string(output), "\n")
-	processGroups := make(map[string][]state.ProcessInfo)
-
-	slog.Debug("Starting process matching", "program_filter", programName, "total_lines", len(lines))
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-
-		pid := fields[0]
-		comm := fields[1]
-
-		if !strings.Contains(strings.ToLower(comm), strings.ToLower(programName)) {
-			continue
-		}
-
-		slog.Debug("Extracted process info", "pid", pid, "comm", comm)
-
-		// Don't kill our own process or system processes
-		if strings.Contains(strings.ToLower(comm), "glocker") ||
-			strings.Contains(strings.ToLower(comm), "systemd") ||
-			strings.Contains(strings.ToLower(comm), "kernel") ||
-			pid == "1" {
-			slog.Debug("Skipping protected process", "pid", pid, "comm", comm)
-			continue
-		}
-
-		processInfo := state.ProcessInfo{
-			PID:         pid,
-			Name:        comm,
-			CommandLine: line,
-		}
-
-		processGroups[pid] = append(processGroups[pid], processInfo)
+	dir, err := os.Open(procDir)
+	if err != nil {
+		slog.Debug("Failed to open proc dir", "dir", procDir, "error", err)
+		return nil, 0
+	}
+	names, err := dir.Readdirnames(-1)
+	dir.Close()
+	if err != nil {
+		slog.Debug("Failed to list proc dir", "dir", procDir, "error", err)
+		return nil, 0
 	}
 
-	matched = len(processGroups)
-	for _, processes := range processGroups {
-		if len(processes) == 0 {
+	type procMatch struct {
+		pid  int
+		name string
+	}
+	selfPID := os.Getpid()
+	buf := make([]byte, 8192)
+	var matches []procMatch
+
+	for _, entry := range names {
+		pid, ok := parsePID(entry)
+		if !ok || pid == 1 || pid == selfPID {
+			continue
+		}
+		pidPath := procDir + "/" + entry
+		commBytes, err := readProcFile(pidPath+"/comm", buf)
+		if err != nil {
+			continue
+		}
+		comm := strings.TrimSpace(string(commBytes))
+		if comm == "" {
+			continue
+		}
+		lowerComm := strings.ToLower(comm)
+		if strings.Contains(lowerComm, "systemd") || strings.Contains(lowerComm, "kernel") {
 			continue
 		}
 
-		proc := processes[0]
-		slog.Debug("Found matching process", "pid", proc.PID, "name", proc.Name)
-
-		// Kill the process
-		if err := exec.Command("kill", proc.PID).Run(); err == nil {
-			killed = append(killed, fmt.Sprintf("%s (PID: %s)", proc.Name, proc.PID))
-			log.Printf("KILLED PROGRAM: %s (PID: %s) - matched filter: %s", proc.Name, proc.PID, programName)
-
-			// Wait then force kill if still running
-			time.Sleep(2 * time.Second)
-			exec.Command("kill", "-9", proc.PID).Run()
+		isMatch := strings.Contains(lowerComm, target)
+		if !isMatch {
+			if exe, err := os.Readlink(pidPath + "/exe"); err == nil {
+				base := strings.ToLower(filepath.Base(strings.TrimSuffix(exe, " (deleted)")))
+				isMatch = strings.Contains(base, target)
+			} else if cmdline, err := readProcFile(pidPath+"/cmdline", buf); err == nil && len(cmdline) > 0 {
+				argv0 := cmdline
+				if idx := bytes.IndexByte(cmdline, 0); idx >= 0 {
+					argv0 = cmdline[:idx]
+				}
+				base := strings.ToLower(filepath.Base(string(argv0)))
+				isMatch = strings.Contains(base, target)
+			}
 		}
+		if !isMatch {
+			continue
+		}
+		matches = append(matches, procMatch{pid: pid, name: comm})
 	}
 
+	matched = len(matches)
+	if matched == 0 {
+		return nil, 0
+	}
+
+	// Send SIGTERM to every match first so the grace wait runs once in parallel.
+	var pending []int
+	for _, m := range matches {
+		if err := killSignal(m.pid, syscall.SIGTERM); err == nil {
+			killed = append(killed, fmt.Sprintf("%s (PID: %d)", m.name, m.pid))
+			pending = append(pending, m.pid)
+			log.Printf("KILLED PROGRAM: %s (PID: %d) - matched filter: %s", m.name, m.pid, programName)
+		}
+	}
+	if len(pending) == 0 {
+		return killed, matched
+	}
+
+	// Wait up to graceWait, returning early if all processes exit.
+	deadline := time.Now().Add(graceWait)
+	for len(pending) > 0 {
+		alive := pending[:0]
+		for _, pid := range pending {
+			if killSignal(pid, 0) == nil {
+				alive = append(alive, pid)
+			}
+		}
+		pending = alive
+		if len(pending) == 0 || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(gracePoll)
+	}
+	for _, pid := range pending {
+		_ = killSignal(pid, syscall.SIGKILL)
+	}
 	return killed, matched
+}
+
+func parsePID(name string) (int, bool) {
+	if len(name) == 0 {
+		return 0, false
+	}
+	pid := 0
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		pid = pid*10 + int(c-'0')
+	}
+	return pid, true
+}
+
+// readProcFile reads a small /proc virtual file into buf without calling Stat.
+func readProcFile(path string, buf []byte) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	n, err := f.Read(buf)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if n < len(buf) {
+		return buf[:n], nil
+	}
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) == 0 {
+		return buf[:n], nil
+	}
+	full := make([]byte, n+len(rest))
+	copy(full, buf[:n])
+	copy(full[n:], rest)
+	return full, nil
 }
 
 // killMatchingProcesses finds and kills processes matching the given program

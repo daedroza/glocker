@@ -1,9 +1,11 @@
 package monitoring
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -241,4 +243,87 @@ func TestKillOnBlock_TerminatesMatchingProcess(t *testing.T) {
 func TestKillOnBlock_EmptyListNoop(t *testing.T) {
 	KillOnBlock(&config.Config{})
 	KillOnBlock(&config.Config{Domains: config.DomainsConfig{KillOnBlock: []string{"", "   "}}})
+}
+
+func TestTerminateMatching_ProcSpacesExeSelfAndParallelGrace(t *testing.T) {
+	dir := t.TempDir()
+	mkProc := func(pid int, comm, exeTarget, cmdline string) {
+		p := filepath.Join(dir, fmt.Sprintf("%d", pid))
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "comm"), []byte(comm+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if exeTarget != "" {
+			if err := os.Symlink(exeTarget, filepath.Join(p, "exe")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if cmdline != "" {
+			if err := os.WriteFile(filepath.Join(p, "cmdline"), []byte(cmdline), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	self := os.Getpid()
+	mkProc(1, "signal-helper", "", "")                           // PID 1 skipped
+	mkProc(self, "signal-helper", "", "")                        // self skipped
+	mkProc(200, "Signal Helper", "", "")                         // space in comm matches
+	mkProc(201, "truncatedname12", "/usr/bin/signal-helper", "") // exe basename matches >15 chars
+	mkProc(202, "editor", "", "editor\x00--open=signal-helper\x00")
+
+	origProc, origKill := procDir, killSignal
+	origWait, origPoll := graceWait, gracePoll
+	procDir = dir
+	graceWait = 20 * time.Millisecond
+	gracePoll = 5 * time.Millisecond
+	t.Cleanup(func() {
+		procDir, killSignal = origProc, origKill
+		graceWait, gracePoll = origWait, origPoll
+	})
+
+	type sigEvent struct {
+		pid int
+		sig syscall.Signal
+	}
+	var events []sigEvent
+	alive := map[int]bool{200: true, 201: true}
+	killSignal = func(pid int, sig syscall.Signal) error {
+		events = append(events, sigEvent{pid, sig})
+		if sig == 0 {
+			if alive[pid] {
+				return nil
+			}
+			return syscall.ESRCH
+		}
+		// Simulate PID 200 exiting cleanly on SIGTERM; PID 201 stays alive for SIGKILL.
+		if sig == syscall.SIGTERM && pid == 200 {
+			alive[pid] = false
+		}
+		return nil
+	}
+
+	killed, matched := terminateMatching("signal")
+	if matched != 2 || len(killed) != 2 {
+		t.Fatalf("got matched=%d killed=%v, want 2 (200 and 201 only)", matched, killed)
+	}
+	// Verify SIGKILL only went to survivor 201, never 200, 202, 1, or self.
+	var killed9 []int
+	var termed []int
+	for _, ev := range events {
+		switch ev.sig {
+		case syscall.SIGTERM:
+			termed = append(termed, ev.pid)
+		case syscall.SIGKILL:
+			killed9 = append(killed9, ev.pid)
+		}
+	}
+	if len(termed) != 2 {
+		t.Fatalf("SIGTERM sent to %v, want [200 201]", termed)
+	}
+	if len(killed9) != 1 || killed9[0] != 201 {
+		t.Fatalf("SIGKILL sent to %v, want [201]", killed9)
+	}
 }
