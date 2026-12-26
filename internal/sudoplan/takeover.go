@@ -22,7 +22,7 @@ const DropInName = "glocker"
 
 // ErrNotTakenOver means no takeover is recorded, so glocker isn't the user's
 // sudo path and writing the drop-in would restrict nothing.
-var ErrNotTakenOver = errors.New("sudo window not active: no sudo takeover recorded (re-run glocker -install)")
+var ErrNotTakenOver = errors.New("sudo control not active: no sudo takeover recorded (run sudo glocker -edit)")
 
 // System holds the paths and command runner the takeover works against, so
 // tests can point it at a fake root.
@@ -240,13 +240,19 @@ func Restore(s System) error {
 			errs = append(errs, err)
 		}
 	}
+	groupFailed := false
 	for _, g := range rec.RemovedGroups {
 		if err := s.Run("gpasswd", "-a", rec.User, g); err != nil {
+			groupFailed = true
 			errs = append(errs, err)
 		}
 	}
-	if err := os.Remove(s.dropIn()); err != nil && !os.IsNotExist(err) {
-		errs = append(errs, err)
+	// Do not remove our drop-in if restoring admin group membership failed and
+	// no fallback sudoers file is written, or the user could lose sudo access.
+	if !groupFailed || rec.Fallback {
+		if err := os.Remove(s.dropIn()); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
 	}
 	if rec.Fallback {
 		if err := writeValidated(s, FallbackFile(s, rec.User), rec.User+" ALL=(ALL) ALL\n"); err != nil {
@@ -256,6 +262,7 @@ func Restore(s System) error {
 	if len(errs) > 0 {
 		return errors.Join(errs...) // keep the record so a retry knows what's left
 	}
+	_ = os.Remove(s.statusPath())
 	_ = os.Remove(s.movedDir())
 	if err := os.Remove(s.recordPath()); err != nil {
 		return err
@@ -387,13 +394,60 @@ func loadRecord(s System) (Record, error) {
 	return rec, nil
 }
 
+// LoadRecord exposes the recorded takeover state so callers can verify user
+// ownership and lines before skipping a takeover.
+func LoadRecord(s System) (Record, error) {
+	return loadRecord(s)
+}
+
+func (s System) statusPath() string { return filepath.Join(s.StateDir, "status") }
+
+// SaveStatusReason records why sudo takeover is not active (for example
+// "takeover declined", "missing visudo", or "unsupported distro") so
+// `glocker -status` can surface the exact reason. Empty clears the file.
+func SaveStatusReason(s System, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		if err := os.Remove(s.statusPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(s.StateDir, 0o755); err != nil {
+		return err
+	}
+	return writeFileAtomic(s.statusPath(), []byte(reason+"\n"), 0o644)
+}
+
+// LoadStatusReason returns the last recorded takeover skip/failure reason, or
+// "" when none is stored.
+func LoadStatusReason(s System) string {
+	data, err := os.ReadFile(s.statusPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 func saveRecord(s System, rec Record) error {
-	if err := os.MkdirAll(s.StateDir, 0755); err != nil {
+	if err := os.MkdirAll(s.StateDir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.recordPath(), append(data, '\n'), 0644)
+	return writeFileAtomic(s.recordPath(), append(data, '\n'), 0o644)
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

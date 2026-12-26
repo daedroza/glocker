@@ -2,6 +2,7 @@ package install
 
 import (
 	"bufio"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -10,63 +11,130 @@ import (
 	"golang.org/x/term"
 
 	"glocker/internal/config"
+	"glocker/internal/envcheck"
+	"glocker/internal/state"
 	"glocker/internal/sudoplan"
-	"glocker/internal/utils"
 )
 
-// takeOverSudo makes glocker's sudoers.d drop-in the managed user's only sudo
-// path (see sudoplan), so the allow windows actually restrict. When it can't,
-// the sudo window stays off and sudo is left as it was; the rest of the install
-// goes ahead, since blocking doesn't depend on it.
+// takeOverSudo is called by InstallGlocker. Fresh installs have focus.sudoers
+// off, so /etc/group and /etc/sudoers.d stay untouched until the user enables
+// sudo blocking in `sudo glocker -edit`.
 func takeOverSudo(cfg *config.Config) {
-	if !cfg.Focus.Sudoers {
-		return
-	}
+	TakeOverSudo(cfg)
+}
+
+// TakeOverSudo makes glocker's sudoers.d drop-in the managed user's only sudo
+// path (see sudoplan) so focus.sudoers can block sudo during active focus.
+// Idle or paused focus keeps allowed_sudoers_line written in steady state.
+// Returns the distinct status reason if takeover was skipped or failed.
+func TakeOverSudo(cfg *config.Config) string {
 	sys := sudoplan.Default()
+	if !cfg.Focus.Sudoers {
+		_ = sudoplan.SaveStatusReason(sys, "")
+		return ""
+	}
+	if err := envcheck.Verify(envcheck.Check(true)); err != nil {
+		reason := fmt.Sprintf("missing visudo/capability (%v)", err)
+		log.Printf("⚠️  Sudo blocking not enabled: %v", err)
+		_ = sudoplan.SaveStatusReason(sys, reason)
+		return reason
+	}
 	plan, id, ok := sudoplan.Detect(sys)
 	if !ok {
 		names := make([]string, len(sudoplan.Plans))
 		for i, p := range sudoplan.Plans {
 			names[i] = p.Name
 		}
-		log.Printf("⚠️  The sudo window isn't supported on %q (supported: %s). Sudo is left as it is.", id, strings.Join(names, ", "))
+		reason := fmt.Sprintf("unsupported distro %q (supported: %s)", id, strings.Join(names, ", "))
+		log.Printf("⚠️  Sudo blocking isn't supported on %q (supported: %s). Sudo is left as it is.", id, strings.Join(names, ", "))
+		_ = sudoplan.SaveStatusReason(sys, reason)
 		releaseLegacyLine(cfg)
-		return
+		return reason
 	}
 	actions, err := sudoplan.Survey(sys, plan, cfg.User)
 	if err != nil {
-		log.Printf("⚠️  Sudo window not enabled: %v", err)
+		reason := err.Error()
+		log.Printf("⚠️  Sudo blocking not enabled: %v", err)
+		_ = sudoplan.SaveStatusReason(sys, reason)
 		releaseLegacyLine(cfg)
-		return
-	}
-	if actions.Empty() && sudoplan.Active(sys) {
-		log.Println("✓ Sudo takeover already in place")
-		return
+		return reason
 	}
 
-	log.Printf("Taking over %s's sudo access so the sudo window applies (%s):", cfg.User, plan.Name)
+	line := cfg.Sudoers.AllowedSudoersLine
+	if state.FocusActiveAt(time.Now()) {
+		line = cfg.Sudoers.BlockedSudoersLine
+	}
+
+	if actions.Empty() && sudoplan.Active(sys) {
+		rec, rerr := sudoplan.LoadRecord(sys)
+		if rerr == nil && rec.User == cfg.User {
+			if err := sudoplan.WriteLine(sys, line); err != nil {
+				log.Printf("⚠️  Couldn't refresh sudoers drop-in: %v", err)
+				return err.Error()
+			}
+			_ = sudoplan.SaveStatusReason(sys, "")
+			log.Println("✓ Sudo takeover already in place")
+			return ""
+		}
+	}
+
+	log.Printf("Taking over %s's sudo access so focus can restrict sudo (%s):", cfg.User, plan.Name)
 	for _, l := range actions.Describe(sys, cfg.User) {
 		log.Printf("   %s", l)
 	}
-	log.Println("   glocker -uninstall puts these back.")
+	log.Println("   glocker -uninstall (or disabling focus.sudoers in -edit) puts these back.")
 	if !sudoplan.Active(sys) && sudoplan.NeedsFallback(sys, actions) {
-		log.Printf("   %s has no sudo of their own and root is locked, so uninstall will leave %s (password sudo) instead.",
+		log.Printf("   %s has no sudo of their own and root is locked, so restore will leave %s (password sudo) instead.",
 			cfg.User, sudoplan.FallbackFile(sys, cfg.User))
 	}
 	if term.IsTerminal(int(os.Stdin.Fd())) && !confirm("Proceed? [Y/n] ") {
-		log.Println("Skipped — sudo window not enabled.")
-		return
+		const reason = "takeover declined"
+		log.Println("Skipped — sudo takeover declined (focus.sudoers remains set).")
+		_ = sudoplan.SaveStatusReason(sys, reason)
+		return reason
 	}
 
-	line := cfg.Sudoers.BlockedSudoersLine
-	if utils.InAnyWindow(cfg.Sudoers.AllowWindows, time.Now()) {
-		line = cfg.Sudoers.AllowedSudoersLine
-	}
 	if err := sudoplan.Takeover(sys, plan, cfg.User, line, actions); err != nil {
+		reason := fmt.Sprintf("takeover failed: %v", err)
 		log.Printf("⚠️  Sudo takeover failed and was rolled back: %v", err)
+		_ = sudoplan.SaveStatusReason(sys, reason)
+		return reason
+	}
+	_ = sudoplan.SaveStatusReason(sys, "")
+	if len(actions.Groups) > 0 {
+		log.Println("✓ Sudo takeover active. Group removal applies from your next login; already-open shells keep their current groups until then.")
+	} else {
+		log.Println("✓ Sudo takeover active.")
+	}
+	return ""
+}
+
+// RestoreSudo offers to give sudo back when focus.sudoers is turned off in
+// `sudo glocker -edit` while focus is not active.
+func RestoreSudo(cfg *config.Config) {
+	sys := sudoplan.Default()
+	if !sudoplan.Active(sys) {
+		_ = sudoplan.SaveStatusReason(sys, "")
 		return
 	}
-	log.Println("✓ Sudo window active. Group changes apply from your next login.")
+	rec, err := sudoplan.LoadRecord(sys)
+	if err != nil {
+		log.Printf("⚠️  Couldn't read sudo takeover record: %v", err)
+		return
+	}
+	log.Printf("focus.sudoers is now off, but glocker still manages %s's sudo via /etc/sudoers.d/glocker.", rec.User)
+	if len(rec.RemovedGroups) > 0 {
+		log.Printf("   Restored group membership (%s) applies on next login; removing the drop-in takes effect immediately.", strings.Join(rec.RemovedGroups, ", "))
+	}
+	if term.IsTerminal(int(os.Stdin.Fd())) && !confirm("Restore original sudo access now? [Y/n] ") {
+		log.Println("Kept sudo takeover in place with allowed_sudoers_line.")
+		return
+	}
+	if err := sudoplan.Restore(sys); err != nil {
+		log.Printf("⚠️  Couldn't restore sudo access: %v", err)
+		return
+	}
+	log.Println("✓ Original sudo access restored.")
 }
 
 // releaseLegacyLine handles an upgrade where the sudo window can't be taken

@@ -377,3 +377,47 @@ func TestRestoreNoFallbackWithRootPassword(t *testing.T) {
 		t.Error("fallback written despite root password")
 	}
 }
+
+func TestRestoreKeepsDropInWhenGroupAddFails(t *testing.T) {
+	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n", nil)
+	p := plan(t, "ubuntu")
+	a, err := Survey(s, p, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+		t.Fatal(err)
+	}
+	origRun := s.Run
+	s.Run = func(name string, args ...string) error {
+		if name == "gpasswd" && len(args) > 0 && args[0] == "-a" {
+			return os.ErrPermission
+		}
+		return origRun(name, args...)
+	}
+	if err := Restore(s); err == nil {
+		t.Fatal("expected Restore error when gpasswd -a fails")
+	}
+	if _, err := os.Stat(s.dropIn()); err != nil {
+		t.Fatalf("drop-in must be kept when group restore fails and no fallback exists: %v", err)
+	}
+	if !Active(s) {
+		t.Fatal("takeover record must stay present for retry")
+	}
+}
+
+func TestStatusReasonRoundTrip(t *testing.T) {
+	s := System{StateDir: t.TempDir()}
+	if err := SaveStatusReason(s, "takeover declined"); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadStatusReason(s); got != "takeover declined" {
+		t.Fatalf("LoadStatusReason = %q, want %q", got, "takeover declined")
+	}
+	if err := SaveStatusReason(s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadStatusReason(s); got != "" {
+		t.Fatalf("expected cleared reason, got %q", got)
+	}
+}

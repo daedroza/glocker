@@ -8,19 +8,29 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"glocker/internal/config"
 	"glocker/internal/editor"
+	"glocker/internal/install"
+	"glocker/internal/state"
+	"glocker/internal/sudoplan"
 )
 
-// runEdit opens the installed config in the editor. Without root it's
-// read-only; with root, a save is applied by restarting the daemon.
+// runEdit opens the installed config in the editor. Without root it opens
+// read-only; with root it refuses while focus is active, reconciles sudo
+// takeover/restore outside the alt screen after saving, then restarts glocker.
 func runEdit() {
-	opts := editor.Options{ReadOnly: os.Geteuid() != 0}
-	if !opts.ReadOnly {
-		opts.AfterSave = restartDaemon
+	readOnly := os.Geteuid() != 0
+	if !readOnly {
+		if err := state.LoadFocus(); err == nil && state.FocusActiveAt(time.Now()) {
+			log.Fatalf("focus session is active — run `glocker -pause <duration>` or `glocker -pause permanent` before editing config")
+		}
 	}
-	if err := editor.Run(config.GlockerConfigFile, opts); err != nil {
+
+	opts := editor.Options{ReadOnly: readOnly}
+	saved, err := editor.RunWithResult(config.GlockerConfigFile, opts)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			log.Fatalf("%s doesn't exist — is glocker installed?", config.GlockerConfigFile)
 		}
@@ -29,6 +39,23 @@ func runEdit() {
 		}
 		log.Fatal(err)
 	}
+	if readOnly || !saved {
+		return
+	}
+
+	cfg, err := config.LoadFile(config.GlockerConfigFile)
+	if err != nil {
+		log.Printf("Warning: couldn't reload saved config to reconcile sudo: %v", err)
+	} else if cfg.Focus.Sudoers {
+		install.TakeOverSudo(cfg)
+	} else if sudoplan.Active(sudoplan.Default()) {
+		install.RestoreSudo(cfg)
+	}
+
+	if err := restartDaemon(); err != nil {
+		log.Fatalf("%v", err)
+	}
+	log.Println("✓ glocker restarted")
 }
 
 func restartDaemon() error {

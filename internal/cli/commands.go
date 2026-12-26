@@ -201,7 +201,11 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 			f.row("restriction", dim("unrestricted"))
 		}
 	} else if !takenOver {
-		f.row("access", alert("not restricted")+dim(" · no sudo takeover on this system (run sudo glocker -edit)"))
+		reason := sudoplan.LoadStatusReason(sudoplan.Default())
+		if reason == "" {
+			reason = "no sudo takeover on this system"
+		}
+		f.row("access", alert("not restricted")+dim(" · "+reason+" (run sudo glocker -edit)"))
 	} else {
 		if forced {
 			// `glocker -lock` force-blocked sudo outside focus.
