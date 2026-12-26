@@ -31,6 +31,9 @@ func RestoreSystemChanges(cfg *config.Config) error {
 	if err := enforcement.CleanupHostsFile(cfg); err != nil {
 		log.Printf("   Warning: couldn't clean hosts file: %v", err)
 	} else {
+		if err := os.Remove(config.HostsBackupPath); err != nil && !os.IsNotExist(err) {
+			log.Printf("   Warning: couldn't remove hosts backup: %v", err)
+		}
 		log.Println("✓ Hosts file restored")
 	}
 

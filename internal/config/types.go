@@ -35,6 +35,7 @@ const (
 	// DefaultSyncIntervalSeconds is the incremental sync cadence default.
 	DefaultSyncIntervalSeconds = 300
 	HostsMarkerStart           = "### GLOCKER START ###"
+	HostsMarkerEnd             = "### GLOCKER END ###"
 	SudoersPath                = "/etc/sudoers"
 	SudoersBackup              = "/etc/sudoers.glocker.backup"
 	SudoersMarker              = "# GLOCKER-MANAGED"
