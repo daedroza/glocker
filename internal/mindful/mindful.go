@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -215,7 +216,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Only act when a revealed-but-untyped char is waiting; keys pressed
 			// while caught up to the metronome are no-ops (you can't get ahead).
 			if m.typed < m.reveal && m.typed < len(m.target) {
-				if r == rune(m.target[m.typed]) {
+				if unicode.ToLower(r) == unicode.ToLower(rune(m.target[m.typed])) {
 					m.typed++
 					if m.typed == len(m.target) {
 						m.done = true
