@@ -9,7 +9,8 @@
 package mindful
 
 import (
-	"math/rand"
+	"crypto/rand"
+	"math/big"
 	"strings"
 	"time"
 
@@ -101,25 +102,34 @@ type model struct {
 	done       bool
 	aborted    bool
 	width      int
-	rng        *rand.Rand
 }
 
 func newModel(opts Options) model {
 	m := model{
 		opts:  opts,
 		width: 72,
-		rng:   rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
 	m.newTarget(time.Now())
 	m.attempts = 1
 	return m
 }
 
+func cryptoIndex(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return 0
+	}
+	return int(v.Int64())
+}
+
 // newTarget picks a fresh random target and restarts the attempt clock.
 func (m *model) newTarget(now time.Time) {
 	parts := make([]string, m.opts.Lines)
 	for i := range parts {
-		parts[i] = m.opts.Sentences[m.rng.Intn(len(m.opts.Sentences))]
+		parts[i] = m.opts.Sentences[cryptoIndex(len(m.opts.Sentences))]
 	}
 	m.target = strings.Join(parts, " ")
 	m.typed = 0

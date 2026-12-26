@@ -640,7 +640,7 @@ func ProcessBlockRequest(cfg *config.Config, hostsStr string) {
 	var validDomains []string
 	hosts := strings.Split(hostsStr, ",")
 	for _, host := range hosts {
-		host = strings.TrimSpace(host)
+		host = config.NormalizeHost(host)
 		if host == "" {
 			continue
 		}

@@ -7,13 +7,34 @@ package config
 
 import (
 	"fmt"
-	"regexp"
+	"net/url"
+	"strings"
 )
 
-// validDomainRe matches valid domain names: alphanumeric, dots, hyphens.
-var validDomainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?)*$`)
+// NormalizeHost strips surrounding whitespace, URL schemes, userinfo, paths,
+// queries, fragments, ports, and trailing dots, returning a lowercased host.
+// It is idempotent for valid hostnames and URLs.
+func NormalizeHost(input string) string {
+	s := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(input), ". \t\r\n"))
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	} else if !strings.ContainsAny(s, " \t\r\n") && strings.ContainsAny(s, "/?#:@") {
+		if u, err := url.Parse("https://" + s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	}
+	return strings.TrimSpace(strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), ". \t\r\n"))
+}
 
-// ValidateDomainName checks that a domain name contains only safe characters.
+// ValidateDomainName checks that a domain name is strict ASCII hostname syntax
+// (alphanumeric, dots, hyphens; no underscores, Unicode, whitespace, or '#'),
+// at most 253 bytes total, with each label 1..63 bytes and not starting or
+// ending with '-'.
 func ValidateDomainName(name string) error {
 	if name == "" {
 		return ErrEmptyDomainName
@@ -21,7 +42,30 @@ func ValidateDomainName(name string) error {
 	if len(name) > 253 {
 		return fmt.Errorf("domain name too long: %d characters (max 253)", len(name))
 	}
-	if !validDomainRe.MatchString(name) {
+	labelLen := 0
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '.' {
+			if labelLen == 0 || name[i-1] == '-' {
+				return fmt.Errorf("invalid domain name %q: must contain only alphanumeric characters, dots, and hyphens", name)
+			}
+			labelLen = 0
+			continue
+		}
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '-' {
+			return fmt.Errorf("invalid domain name %q: must contain only alphanumeric characters, dots, and hyphens", name)
+		}
+		if labelLen == 0 && c == '-' {
+			return fmt.Errorf("invalid domain name %q: must contain only alphanumeric characters, dots, and hyphens", name)
+		}
+		labelLen++
+		if labelLen > 63 {
+			return fmt.Errorf("invalid domain name %q: label exceeds 63 characters", name)
+		}
+	}
+	if labelLen == 0 || name[len(name)-1] == '-' {
 		return fmt.Errorf("invalid domain name %q: must contain only alphanumeric characters, dots, and hyphens", name)
 	}
 	return nil

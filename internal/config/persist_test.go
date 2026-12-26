@@ -15,8 +15,14 @@ func TestValidateDomainName(t *testing.T) {
 		{"valid subdomain", "www.example.com", false},
 		{"valid with hyphen", "my-site.example.com", false},
 		{"valid single label", "localhost", false},
+		{"valid 63-byte label", strings.Repeat("a", 63) + ".com", false},
 		{"empty", "", true},
 		{"too long", strings.Repeat("a", 254), true},
+		{"label too long", strings.Repeat("a", 64) + ".com", true},
+		{"trailing dot", "example.com.", true},
+		{"leading dot", ".example.com", true},
+		{"empty label", "example..com", true},
+		{"has hash", "example.com#comment", true},
 		{"has space", "example .com", true},
 		{"has newline", "example.com\nevil: true", true},
 		{"has colon", "example.com:8080", true},
@@ -24,6 +30,7 @@ func TestValidateDomainName(t *testing.T) {
 		{"starts with hyphen", "-example.com", true},
 		{"ends with hyphen", "example-.com", true},
 		{"has underscore", "ex_ample.com", true},
+		{"has unicode", "exämple.com", true},
 		{"yaml injection attempt", "evil.com}\ndomains: []", true},
 	}
 
@@ -35,6 +42,50 @@ func TestValidateDomainName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalizeHost(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"https://Example.COM/foo?bar=1#baz", "example.com"},
+		{"http://sub.example.com:8080/path", "sub.example.com"},
+		{"example.com.", "example.com"},
+		{"  EXAMPLE.COM/login  ", "example.com"},
+		{"0 .", "0"},
+		{"0:.", "0"},
+		{"", ""},
+		{"   ", ""},
+	}
+	for _, tt := range tests {
+		got := NormalizeHost(tt.in)
+		if got != tt.want {
+			t.Errorf("NormalizeHost(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+		if again := NormalizeHost(got); again != got {
+			t.Errorf("NormalizeHost not idempotent: %q -> %q -> %q", tt.in, got, again)
+		}
+	}
+}
+
+func FuzzNormalizeHostIsIdempotent(f *testing.F) {
+	for _, seed := range []string{
+		"",
+		"example.com",
+		"https://Example.COM:443/path?a=b#c",
+		"example.com.",
+		"invalid host\n127.0.0.1 evil",
+		strings.Repeat("a", 70) + ".com",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		once := NormalizeHost(s)
+		twice := NormalizeHost(once)
+		if once != twice {
+			t.Fatalf("NormalizeHost not idempotent: %q -> %q -> %q", s, once, twice)
+		}
+	})
 }
 
 func TestValidateProgramName(t *testing.T) {

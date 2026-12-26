@@ -52,6 +52,10 @@ type EnforcementState struct {
 	// it clears when an allow window later reverts sudo to "allowed".
 	sudoForceLocked bool
 
+	// sudoersRestoreFailed is set when disabling focus.sudoers failed to write
+	// AllowedSudoersLine so EnforcementCheck retries until it succeeds.
+	sudoersRestoreFailed bool
+
 	// Last enforcement time
 	lastEnforcement time.Time
 
@@ -156,6 +160,7 @@ func InitialEnforcement(cfg *config.Config) {
 
 	// Update sudoers
 	sudoersLocked := false
+	sudoersRestoreFailed := false
 	if cfg.Focus.Sudoers {
 		wantLocked := !IsSudoAllowed(cfg, now)
 		if err := UpdateSudoers(cfg, now, false, IsSudoForceLocked()); err != nil {
@@ -175,8 +180,7 @@ func InitialEnforcement(cfg *config.Config) {
 		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
 			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
 				log.Printf("ERROR restoring allowed sudoers line while sudoers is disabled: %v", err)
-			} else {
-				SetSudoForceLocked(false)
+				sudoersRestoreFailed = true
 			}
 		}
 	}
@@ -188,6 +192,7 @@ func InitialEnforcement(cfg *config.Config) {
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = tempUnblockCount
 	enforcementState.lastSudoersLocked = sudoersLocked
+	enforcementState.sudoersRestoreFailed = sudoersRestoreFailed
 	enforcementState.lastDomainsActive = lastDomainsActive
 	enforcementState.lastEnforcement = now
 	enforcementState.mu.Unlock()
@@ -216,6 +221,7 @@ func EnforcementCheck(cfg *config.Config) {
 	lastSudoersLocked := enforcementState.lastSudoersLocked
 	lastDomainsActive := enforcementState.lastDomainsActive
 	expectedHostsHash := enforcementState.expectedHostsHash
+	sudoersRestoreFailed := enforcementState.sudoersRestoreFailed
 	enforcementState.mu.RUnlock()
 
 	cleanupFailed := false
@@ -279,11 +285,22 @@ func EnforcementCheck(cfg *config.Config) {
 		}
 	}
 
-	// 4. Check if sudoers lock state changed
+	// 4. Check if sudoers lock state changed (or retry downward restore when disabled)
 	if cfg.Focus.Sudoers {
 		currentSudoersLocked := !IsSudoAllowed(cfg, now)
 		if currentSudoersLocked != lastSudoersLocked || focusChanged {
 			sudoersNeedsUpdate = true
+		}
+		sudoersRestoreFailed = false
+	} else if sudoersRestoreFailed && !IsSudoForceLocked() {
+		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
+			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
+				log.Printf("ERROR retrying restore of allowed sudoers line: %v", err)
+			} else {
+				sudoersRestoreFailed = false
+			}
+		} else {
+			sudoersRestoreFailed = false
 		}
 	}
 
@@ -380,6 +397,7 @@ func EnforcementCheck(cfg *config.Config) {
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = nextTempUnblockCount
 	enforcementState.lastDomainsActive = nextLastDomainsActive
+	enforcementState.sudoersRestoreFailed = sudoersRestoreFailed
 	if cfg.Focus.Sudoers {
 		enforcementState.lastSudoersLocked = sudoersLocked
 	}

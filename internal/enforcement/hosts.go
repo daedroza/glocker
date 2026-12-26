@@ -166,6 +166,10 @@ func UpdateHosts(cfg *config.Config, domains []string, dryRun bool) error {
 		if d == "" {
 			continue
 		}
+		if err := config.ValidateDomainName(d); err != nil {
+			slog.Warn("Skipping invalid domain before writing hosts file", "domain", domain, "err", err)
+			continue
+		}
 		base := stripWWWPrefix(d)
 		if seen[base] {
 			continue
