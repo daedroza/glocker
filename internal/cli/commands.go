@@ -79,14 +79,18 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 		effectiveBlocked = 0
 	}
 	f.head("domains")
-	f.row("blocked", fmt.Sprintf("%d", effectiveBlocked))
-	// Domains added this session via `glocker -block` (in memory only). They're
-	// already counted in "blocked" above; list them by name so the runtime block
-	// is visible, not just a bumped number.
-	if rt := enforcement.GetRuntimeDomains(); len(rt) > 0 {
-		f.row("added", fmt.Sprintf("%d", len(rt))+dim("   this session"))
-		for _, name := range rt {
-			f.detail(name)
+	if !cfg.Domains.Enabled {
+		f.row("blocking", alert("off"))
+	} else {
+		f.row("blocked", fmt.Sprintf("%d", effectiveBlocked))
+		// Domains added this session via `glocker -block` (in memory only). They're
+		// already counted in "blocked" above; list them by name so the runtime block
+		// is visible, not just a bumped number.
+		if rt := enforcement.GetRuntimeDomains(); len(rt) > 0 {
+			f.row("added", fmt.Sprintf("%d", len(rt))+dim("   this session"))
+			for _, name := range rt {
+				f.detail(name)
+			}
 		}
 	}
 	f.row("temp unblocks", fmt.Sprintf("%d", activeUnblocks))
@@ -118,7 +122,10 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 	}
 	f.head("programs")
 	if cfg.Programs.Enabled {
-		f.row("forbidden", good("enforced")+dim(fmt.Sprintf("   %d listed", len(cfg.Programs.List))))
+		state.ProgramsMu.RLock()
+		programCount := len(cfg.Programs.List)
+		state.ProgramsMu.RUnlock()
+		f.row("forbidden", good("enforced")+dim(fmt.Sprintf("   %d listed", programCount)))
 	} else {
 		f.row("forbidden", alert("off"))
 	}
@@ -141,17 +148,17 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 	// Sudoers restriction state: whether sudo is gated, and if so whether it's
 	// currently permitted or blocked (per the allow windows).
 	f.head("sudo")
-	if !cfg.Sudoers.Enabled {
+	forced := enforcement.IsSudoForceLocked()
+	if !cfg.Sudoers.Enabled && !forced {
 		f.row("restriction", dim("unrestricted"))
 	} else if !sudoTakenOver() {
 		f.row("access", alert("not restricted")+dim(" · no sudo takeover on this system (see glocker -install)"))
 	} else {
-		forced := enforcement.IsSudoForceLocked()
-		if enforcement.IsSudoAllowed(cfg, now) && !forced {
-			f.row("access", good("allowed")+dim(" now"))
-		} else if forced {
+		if forced {
 			// `glocker -lock` force-blocked sudo outside the window logic.
 			f.row("access", alert("blocked")+dim(" now · forced by -lock"))
+		} else if enforcement.IsSudoAllowed(cfg, now) {
+			f.row("access", good("allowed")+dim(" now"))
 		} else {
 			f.row("access", alert("blocked")+dim(" now"))
 		}
@@ -337,10 +344,14 @@ func GetInfoResponse(cfg *config.Config) string {
 
 	// Forbidden programs, bucketed. "always" requires both window lists empty;
 	// an allow-only program is forbidden outside those windows, not always.
-	if cfg.Programs.Enabled && len(cfg.Programs.List) > 0 {
+	state.ProgramsMu.RLock()
+	programs := make([]config.ForbiddenProgram, len(cfg.Programs.List))
+	copy(programs, cfg.Programs.List)
+	state.ProgramsMu.RUnlock()
+	if cfg.Programs.Enabled && len(programs) > 0 {
 		var alwaysBlocked []string
 		var windowed []config.ForbiddenProgram
-		for _, program := range cfg.Programs.List {
+		for _, program := range programs {
 			if len(program.KillWindows) == 0 && len(program.AllowWindows) == 0 {
 				alwaysBlocked = append(alwaysBlocked, program.Name)
 			} else {
@@ -644,16 +655,16 @@ func ProcessBlockAppRequest(cfg *config.Config, programsStr string) {
 
 	// Skip names already present in the in-memory config so we don't create
 	// duplicate entries that the monitor would scan twice.
-	existing := make(map[string]bool, len(cfg.Programs.List))
-	for _, p := range cfg.Programs.List {
-		existing[p.Name] = true
-	}
-
 	// Append to the in-memory config the running monitor goroutine reads — this
 	// is what makes newly blocked programs take effect. Kept in memory only,
 	// never written to the config file (which `make full-install` regenerates),
 	// so it lasts for the life of the daemon but vanishes on restart/reinstall.
 	var added []string
+	state.ProgramsMu.Lock()
+	existing := make(map[string]bool, len(cfg.Programs.List))
+	for _, p := range cfg.Programs.List {
+		existing[p.Name] = true
+	}
 	for _, name := range validNames {
 		if existing[name] {
 			log.Printf("Program %s already blocked, skipping", name)
@@ -664,6 +675,7 @@ func ProcessBlockAppRequest(cfg *config.Config, programsStr string) {
 		added = append(added, name)
 		log.Printf("APP BLOCKED: %s (killed on sight)", name)
 	}
+	state.ProgramsMu.Unlock()
 	// Record for -status visibility (enforcement reads cfg.Programs.List above;
 	// this list is display-only, mirroring runtime -block domains).
 	enforcement.AddRuntimePrograms(added)
@@ -698,14 +710,18 @@ func ProcessExtendRequest(cfg *config.Config, programName, reason string) error 
 	// sensitive) match: the kill matcher itself uses a case-insensitive
 	// substring check on `comm`, but the extension is a deliberate grant —
 	// we want the user to name the program the same way the config does.
-	var matched *config.ForbiddenProgram
-	for i, p := range cfg.Programs.List {
+	var matched config.ForbiddenProgram
+	found := false
+	state.ProgramsMu.RLock()
+	for _, p := range cfg.Programs.List {
 		if p.Name == programName {
-			matched = &cfg.Programs.List[i]
+			matched = p
+			found = true
 			break
 		}
 	}
-	if matched == nil {
+	state.ProgramsMu.RUnlock()
+	if !found {
 		return fmt.Errorf("no forbidden program named %q in config", programName)
 	}
 	if !matched.Extendible {

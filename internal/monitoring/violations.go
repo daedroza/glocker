@@ -104,8 +104,9 @@ func MonitorViolations(cfg *config.Config) {
 		now := time.Now()
 		lastReset := state.GetLastViolationReset()
 
-		// Reset violations at midnight
-		if lastReset.IsZero() || (now.Day() != lastReset.Day() && now.Hour() == 0) {
+		// Reset violations at the calendar-day boundary (avoids skipping a reset
+		// if the machine wakes from suspend after 00:59).
+		if lastReset.IsZero() || now.Format("2006-01-02") != lastReset.Format("2006-01-02") {
 			state.ClearViolations()
 			log.Printf("Violations reset at daily boundary")
 		}

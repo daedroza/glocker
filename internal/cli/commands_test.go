@@ -30,9 +30,12 @@ func plainInfo(cfg *config.Config) string {
 
 func TestGetStatusResponse(t *testing.T) {
 	cfg := &config.Config{
-		Domains: config.DomainsConfig{List: []config.Domain{
-			{Name: "example.com"}, // No time windows = always blocked by default
-		}},
+		Domains: config.DomainsConfig{
+			Enabled: true,
+			List: []config.Domain{
+				{Name: "example.com"}, // No time windows = always blocked by default
+			},
+		},
 	}
 
 	response := plainStatus(cfg)
@@ -739,5 +742,24 @@ func TestGetStatusResponse_SudoNotTakenOver(t *testing.T) {
 	response := plainStatus(&config.Config{Sudoers: config.SudoersConfig{Enabled: true}})
 	if !strings.Contains(response, "not restricted") {
 		t.Errorf("status should say sudo isn't restricted without a takeover:\n%s", response)
+	}
+}
+
+func TestGetStatusResponse_DomainsDisabledAndForcedLockWhenSudoDisabled(t *testing.T) {
+	enforcement.SetSudoForceLocked(true)
+	defer enforcement.SetSudoForceLocked(false)
+	defer func(f func() bool) { sudoTakenOver = f }(sudoTakenOver)
+	sudoTakenOver = func() bool { return true }
+
+	cfg := &config.Config{
+		Domains: config.DomainsConfig{Enabled: false},
+		Sudoers: config.SudoersConfig{Enabled: false},
+	}
+	got := plainStatus(cfg)
+	if !strings.Contains(got, "off") {
+		t.Errorf("expected domains 'off' in status, got:\n%s", got)
+	}
+	if !strings.Contains(got, "forced by -lock") {
+		t.Errorf("expected 'forced by -lock' when sudoers disabled but force-locked, got:\n%s", got)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"glocker/internal/config"
 	"glocker/internal/enforcement"
 	"glocker/internal/monitoring"
+	"glocker/internal/state"
 )
 
 // DefaultHorizon is how far ahead -status previews.
@@ -95,7 +96,11 @@ func Upcoming(cfg *config.Config, now time.Time, horizon time.Duration) []Change
 	}
 
 	if cfg.Programs.Enabled {
-		for _, p := range cfg.Programs.List {
+		state.ProgramsMu.RLock()
+		programs := make([]config.ForbiddenProgram, len(cfg.Programs.List))
+		copy(programs, cfg.Programs.List)
+		state.ProgramsMu.RUnlock()
+		for _, p := range programs {
 			// Killed 24/7 with no extension available: no flip is possible.
 			if len(p.KillWindows) == 0 && len(p.AllowWindows) == 0 && !p.Extendible {
 				continue

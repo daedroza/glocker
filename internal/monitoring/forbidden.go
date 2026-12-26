@@ -34,7 +34,12 @@ func MonitorForbiddenPrograms(cfg *config.Config) {
 
 		slog.Debug("Checking for forbidden programs", "current_day", currentDay, "current_time", currentTime)
 
-		for _, program := range cfg.Programs.List {
+		state.ProgramsMu.RLock()
+		programs := make([]config.ForbiddenProgram, len(cfg.Programs.List))
+		copy(programs, cfg.Programs.List)
+		state.ProgramsMu.RUnlock()
+
+		for _, program := range programs {
 			if ShouldKill(program, now) {
 				killMatchingProcesses(cfg, program.Name)
 			}

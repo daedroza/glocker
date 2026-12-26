@@ -83,6 +83,11 @@ var (
 	violations         []Violation
 	violationsMutex    sync.RWMutex
 	lastViolationReset time.Time
+
+	// ProgramsMu guards concurrent reads/writes of cfg.Programs.List
+	// (mutated at runtime by -block-app and read by monitoring, status, info,
+	// extend, and schedule preview).
+	ProgramsMu sync.RWMutex
 )
 
 // Panic mode functions
