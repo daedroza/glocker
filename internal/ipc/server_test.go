@@ -159,11 +159,20 @@ func TestFocusPauseResumeOverIPC_NonRootAllowed(t *testing.T) {
 		return resp
 	}
 
+	if resp := send("focus-state"); strings.TrimSpace(resp) != "idle" {
+		t.Fatalf("focus-state before start = %q, want idle", resp)
+	}
 	if resp := send("focus:2h"); !strings.HasPrefix(resp, "OK:") {
 		t.Fatalf("focus:2h = %q", resp)
 	}
+	if resp := send("focus-state"); strings.TrimSpace(resp) != "active" {
+		t.Fatalf("focus-state after start = %q, want active", resp)
+	}
 	if resp := send("pause:15m"); !strings.HasPrefix(resp, "OK:") {
 		t.Fatalf("pause:15m = %q", resp)
+	}
+	if resp := send("focus-state"); strings.TrimSpace(resp) != "paused" {
+		t.Fatalf("focus-state after pause = %q, want paused", resp)
 	}
 	if resp := send("resume"); !strings.HasPrefix(resp, "OK:") {
 		t.Fatalf("resume = %q", resp)

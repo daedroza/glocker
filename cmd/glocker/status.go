@@ -9,6 +9,7 @@ import (
 	"glocker/internal/cli"
 	"glocker/internal/config"
 	"glocker/internal/ipc"
+	"glocker/internal/state"
 )
 
 // reportFromSocket dials the running daemon, sends cmd, and returns the body
@@ -64,6 +65,8 @@ func statusStatic() string {
 	svc := cli.ServiceDown
 	if os.Geteuid() != 0 {
 		svc = cli.ServiceUnknown
+	} else {
+		_ = state.LoadFocus()
 	}
 	return strings.TrimSuffix(cli.GetStatusResponse(cfg, svc), "\nEND\n") + "\n"
 }

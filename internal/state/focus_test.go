@@ -156,3 +156,26 @@ func TestFocusPermanentPauseAndHardStop(t *testing.T) {
 		t.Fatalf("hard pause = %+v, want idle", stopped)
 	}
 }
+
+func TestFocusWakePastPauseShiftsRemainingAndSubsecondPreserved(t *testing.T) {
+	setupFocusTest(t)
+	start := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	if _, err := StartFocus(start, 2*time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	pauseAt := start.Add(2*time.Hour - 500*time.Millisecond)
+	if _, err := PauseFocus(pauseAt, 15*time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	wake := pauseAt.Add(30 * time.Minute)
+	if !FocusActiveAt(wake) {
+		t.Fatal("expected FocusActiveAt to agree with shift-on-wake semantics")
+	}
+	got, changed := ReconcileFocus(wake)
+	if !changed || got.Mode != FocusActive {
+		t.Fatalf("expected active after wake with 500ms remaining, got (%+v, %v)", got, changed)
+	}
+	if !got.EndsAt.Equal(wake.Add(500 * time.Millisecond).Round(0)) {
+		t.Fatalf("EndsAt = %v, want %v", got.EndsAt, wake.Add(500*time.Millisecond).Round(0))
+	}
+}

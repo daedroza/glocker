@@ -97,7 +97,7 @@ func printGroupedUsage() {
 	}{
 		{"Status & info", []string{"status", "info", "version"}},
 		{"Setup & lifecycle", []string{"init", "install", "edit", "uninstall", "note", "purge", "connect", "force"}},
-		{"Runtime controls", []string{"block", "block-app", "unblock", "add-keyword", "extend", "panic", "lock"}},
+		{"Runtime controls", []string{"focus", "pause", "resume", "block", "block-app", "unblock", "add-keyword", "extend", "panic", "lock"}},
 		{"Sync", []string{"resync"}},
 		{"Diagnostics", []string{"check"}},
 	}
@@ -122,25 +122,25 @@ func main() {
 	// Parse command-line flags
 	installFlag := flag.Bool("install", false, "Install glocker as a system service")
 	initFlag := flag.Bool("init", false, "Generate a starting config from the sample: fills in your login (and optional hosted dashboard + buddy email), keeping the sample's comments. Won't overwrite an existing config. Run as a normal user, before -install; after install, change settings with -edit.")
-	editFlag := flag.Bool("edit", false, "Edit the installed config in a terminal UI. Saving needs sudo, so it works inside your sudo window; without sudo it opens read-only. Saving restarts glocker.")
+	editFlag := flag.Bool("edit", false, "Edit the installed config in a terminal UI. Saving needs sudo and is refused while focus is active (pause first); without sudo it opens read-only. Saving restarts glocker.")
 	confFlag := flag.String("conf", "conf/conf.yaml", "source config for -install (its dir also holds conf.d/); lets the config live outside the source tree")
 	replaceConfigFlag := flag.Bool("replace-config", false, "With -install: replace an installed config with -conf without asking (the tarball installer passes it after the user picks a fresh config in -init)")
 	uninstallReason := flag.String("uninstall", "", "Uninstall Glocker and revert all changes (provide reason)")
 	uninstallNote := flag.String("note", "", "Optional free-form note to attach to -uninstall (e.g. context for the reason)")
 	daemonFlag := flag.Bool("daemon", false, "Run as daemon (for systemd service)")
 	usageAgentFlag := flag.Bool("usage-agent", false, "internal: uid-dropped usage capture agent (spawned by the daemon; not for direct use)")
-	statusFlag := flag.Bool("status", false, "Show runtime status (violations, temp unblocks, panic mode)")
-	infoFlag := flag.Bool("info", false, "Show configuration info (domains, programs, keywords)")
-	blockHosts := flag.String("block", "", "Comma-separated list of hosts to add to always block list")
-	blockApps := flag.String("block-app", "", "Comma-separated list of programs to add to the forbidden-programs list (killed on sight, 24/7)")
+	statusFlag := flag.Bool("status", false, "Show runtime status (focus state, violations, temp unblocks, panic mode)")
+	infoFlag := flag.Bool("info", false, "Show configuration info (domains, programs, sudo, keywords)")
+	blockHosts := flag.String("block", "", "Comma-separated list of hosts to add in memory to the always-block list for the active or next focus session")
+	blockApps := flag.String("block-app", "", "Comma-separated list of programs to add in memory to the forbidden-programs list for the active or next focus session")
 	unblockHosts := flag.String("unblock", "", "Comma-separated list of hosts to temporarily unblock (format: 'domain1,domain2:reason')")
 	extendProgram := flag.String("extend", "", "Grant a one-hour run extension for a forbidden program (format: 'program:reason'). Program must be marked extendible in the config; one grant per 24h.")
-	addKeyword := flag.String("add-keyword", "", "Comma-separated list of keywords to add to both URL and content keyword lists")
+	addKeyword := flag.String("add-keyword", "", "Comma-separated list of keywords to add in memory (legacy; browser extension install was removed)")
 	panicFlag := flag.Bool("panic", false, "Enter panic mode: suspend the system for panic.duration minutes, re-suspending on early wake")
 	focusFlag := flag.String("focus", "", "Start a focus session for a duration (e.g. 30m, 45m, 8h, 8h30m, or permanent)")
 	pauseFlag := flag.String("pause", "", "Pause an active focus session (e.g. 15m, or permanent to stop focus); gated by mindful challenge")
 	resumeFlag := flag.Bool("resume", false, "End a timed focus pause early (shifts deadline forward only by actual time paused)")
-	lockFlag := flag.Bool("lock", false, "Immediately lock sudoers access (ignores time windows)")
+	lockFlag := flag.Bool("lock", false, "Immediately lock sudoers access outside focus until restart or reconciliation")
 	resyncFlag := flag.Bool("resync", false, "Re-push all local records to glockpeek (backfill), overwriting its copies — use after a fix like enabling encryption for a field. Watch it with `glocker -status`.")
 	checkFlag := flag.Bool("check", false, "Read-only preflight + audit (run as root): required capabilities (systemd, visudo, …) AND bypass/recovery routes (blanket sudo grants, wheel/sudo membership, root login, SSH root, autologin).")
 	connectFlag := flag.Bool("connect", false, "Connect this machine to your dashboard's encryption: fetch your key vault, unlock it with your passphrase, and install the key so synced data is end-to-end encrypted")
@@ -635,6 +635,18 @@ func main() {
 		_, perm, err := state.ParseFocusDuration(*pauseFlag)
 		if err != nil {
 			log.Fatalf("Invalid -pause duration: %v", err)
+		}
+		// Pre-check daemon state before making the user type the mindful gate.
+		curState, err := ipc.SendSocketMessage("focus-state", "")
+		if err != nil {
+			log.Fatalf("Failed to reach glocker service: %v", err)
+		}
+		mode := strings.TrimSpace(curState)
+		if mode == string(state.FocusIdle) {
+			log.Fatalf("no focus session is active")
+		}
+		if mode == string(state.FocusPaused) && !perm {
+			log.Fatalf("focus session is already paused (use -resume or -pause permanent)")
 		}
 		pauseCfg, err := config.LoadConfig()
 		if err != nil {

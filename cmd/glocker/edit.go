@@ -23,7 +23,10 @@ import (
 func runEdit() {
 	readOnly := os.Geteuid() != 0
 	if !readOnly {
-		if err := state.LoadFocus(); err == nil && state.FocusActiveAt(time.Now()) {
+		if err := state.LoadFocus(); err != nil {
+			log.Fatalf("cannot read focus state (refusing to edit): %v", err)
+		}
+		if state.FocusActiveAt(time.Now()) {
 			log.Fatalf("focus session is active — run `glocker -pause <duration>` or `glocker -pause permanent` before editing config")
 		}
 	}

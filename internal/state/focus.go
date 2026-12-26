@@ -135,23 +135,23 @@ func SetFocus(s FocusState) error {
 	if s.Mode == FocusIdle {
 		return ClearFocus()
 	}
+	focusMu.Lock()
+	defer focusMu.Unlock()
 	if err := saveFocusLockedFile(s); err != nil {
 		return err
 	}
-	focusMu.Lock()
 	focusState = s
-	focusMu.Unlock()
 	return nil
 }
 
 // ClearFocus resets focus state to idle and removes the state file.
 func ClearFocus() error {
 	focusMu.Lock()
-	focusState = FocusState{Mode: FocusIdle}
-	focusMu.Unlock()
+	defer focusMu.Unlock()
 	if err := os.Remove(FocusStatePath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove focus state: %w", err)
 	}
+	focusState = FocusState{Mode: FocusIdle}
 	return nil
 }
 
@@ -208,6 +208,7 @@ func PauseFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, e
 		rem := cur.EndsAt.Sub(now)
 		if rem <= 0 {
 			_ = ClearFocus()
+			NotifyFocusChanged()
 			return FocusState{}, fmt.Errorf("focus session has already expired")
 		}
 		next.PausedRemaining = rem
@@ -262,11 +263,11 @@ func ReconcileFocus(now time.Time) (FocusState, bool) {
 				StartedAt: cur.StartedAt,
 			}
 			if !cur.Permanent {
-				next.EndsAt = now.Add(cur.PausedRemaining).Round(0)
-				if next.EndsAt.Unix() <= now.Unix() {
+				if cur.PausedRemaining <= 0 {
 					_ = ClearFocus()
 					return FocusState{Mode: FocusIdle}, true
 				}
+				next.EndsAt = now.Add(cur.PausedRemaining).Round(0)
 			}
 			_ = SetFocus(next)
 			return next, true
@@ -291,10 +292,9 @@ func FocusActiveAt(now time.Time) bool {
 		return !cur.EndsAt.IsZero() && now.Unix() < cur.EndsAt.Unix()
 	case FocusPaused:
 		if !cur.PauseEndsAt.IsZero() && now.Unix() >= cur.PauseEndsAt.Unix() {
-			if cur.Permanent {
-				return true
-			}
-			return cur.PausedRemaining > 0 && now.Unix() < cur.PauseEndsAt.Add(cur.PausedRemaining).Unix()
+			// Matches ReconcileFocus: waking past PauseEndsAt shifts remaining
+			// focus time forward from wake (now + PausedRemaining).
+			return cur.Permanent || cur.PausedRemaining > 0
 		}
 		return false
 	default:

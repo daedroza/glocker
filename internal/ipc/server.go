@@ -287,6 +287,9 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 		case "lock":
 			conn.Write([]byte("OK: Lock request received\n"))
 			go processLockRequest(cfg)
+		case "focus-state":
+			cur, _ := state.ReconcileFocus(time.Now())
+			conn.Write([]byte(string(cur.Mode) + "\n"))
 		case "focus":
 			if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
 				conn.Write([]byte("ERROR: duration required. Use 'focus:30m', 'focus:8h30m', or 'focus:permanent'\n"))
@@ -297,14 +300,16 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
 			}
-			if cur := state.GetFocus(); cur.Mode == state.FocusActive && state.FocusActiveAt(time.Now()) {
+			now := time.Now()
+			cur, _ := state.ReconcileFocus(now)
+			if cur.Mode == state.FocusActive {
 				conn.Write([]byte("ERROR: focus session is already active (use -pause first)\n"))
 				return
 			} else if cur.Mode == state.FocusPaused {
 				conn.Write([]byte("ERROR: focus session is paused (use -resume or -pause permanent)\n"))
 				return
 			}
-			s, err := state.StartFocus(time.Now(), dur, perm)
+			s, err := state.StartFocus(now, dur, perm)
 			if err != nil {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
@@ -333,7 +338,9 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 			if len(payloadParts) == 2 {
 				note = strings.TrimSpace(payloadParts[1])
 			}
-			s, err := state.PauseFocus(time.Now(), dur, perm)
+			now := time.Now()
+			state.ReconcileFocus(now)
+			s, err := state.PauseFocus(now, dur, perm)
 			if err != nil {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
@@ -346,7 +353,9 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 				conn.Write([]byte(fmt.Sprintf("OK: focus session paused (resumes at %s)\n", s.PauseEndsAt.Format("15:04:05"))))
 			}
 		case "resume":
-			s, err := state.ResumeFocus(time.Now())
+			now := time.Now()
+			state.ReconcileFocus(now)
+			s, err := state.ResumeFocus(now)
 			if err != nil {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
