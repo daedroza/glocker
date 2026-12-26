@@ -19,7 +19,7 @@ import (
 // the sudo window stays off and sudo is left as it was; the rest of the install
 // goes ahead, since blocking doesn't depend on it.
 func takeOverSudo(cfg *config.Config) {
-	if !cfg.Sudoers.Enabled {
+	if !cfg.Focus.Sudoers {
 		return
 	}
 	sys := sudoplan.Default()

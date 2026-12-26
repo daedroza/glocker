@@ -79,7 +79,7 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 		effectiveBlocked = 0
 	}
 	f.head("domains")
-	if !cfg.Domains.Enabled {
+	if !cfg.Focus.Domains {
 		f.row("blocking", alert("off"))
 	} else {
 		f.row("blocked", fmt.Sprintf("%d", effectiveBlocked))
@@ -121,7 +121,7 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 		}
 	}
 	f.head("programs")
-	if cfg.Programs.Enabled {
+	if cfg.Focus.Programs {
 		state.ProgramsMu.RLock()
 		programCount := len(cfg.Programs.List)
 		state.ProgramsMu.RUnlock()
@@ -149,7 +149,7 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 	// currently permitted or blocked (per the allow windows).
 	f.head("sudo")
 	forced := enforcement.IsSudoForceLocked()
-	if !cfg.Sudoers.Enabled && !forced {
+	if !cfg.Focus.Sudoers && !forced {
 		f.row("restriction", dim("unrestricted"))
 	} else if !sudoTakenOver() {
 		f.row("access", alert("not restricted")+dim(" · no sudo takeover on this system (see glocker -install)"))
@@ -177,7 +177,7 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 	renderUpcoming(f, schedule.Upcoming(cfg, now, schedule.DefaultHorizon), now)
 
 	// Show violation tracking status
-	if cfg.ViolationTracking.Enabled {
+	if cfg.Focus.ViolationTracking {
 		violations := state.GetViolations()
 		cutoff := now.Add(-time.Duration(cfg.ViolationTracking.TimeWindowMinutes) * time.Minute)
 		recent := make([]state.Violation, 0)
@@ -348,7 +348,7 @@ func GetInfoResponse(cfg *config.Config) string {
 	programs := make([]config.ForbiddenProgram, len(cfg.Programs.List))
 	copy(programs, cfg.Programs.List)
 	state.ProgramsMu.RUnlock()
-	if cfg.Programs.Enabled && len(programs) > 0 {
+	if cfg.Focus.Programs && len(programs) > 0 {
 		var alwaysBlocked []string
 		var windowed []config.ForbiddenProgram
 		for _, program := range programs {
@@ -386,7 +386,7 @@ func GetInfoResponse(cfg *config.Config) string {
 	}
 
 	// Sudoers: sudo is permitted only during the listed windows.
-	if cfg.Sudoers.Enabled && len(cfg.Sudoers.AllowWindows) > 0 {
+	if cfg.Focus.Sudoers && len(cfg.Sudoers.AllowWindows) > 0 {
 		f.head("sudo")
 		f.row("user", cfg.User)
 		f.row("allowed", formatTimeWindows(cfg.Sudoers.AllowWindows)+dim("   blocked otherwise"))
@@ -682,7 +682,7 @@ func ProcessBlockAppRequest(cfg *config.Config, programsStr string) {
 
 	// If the monitor goroutine was never started (feature disabled), the new
 	// entries won't actually be killed until the service restarts with it on.
-	if !cfg.Programs.Enabled {
+	if !cfg.Focus.Programs {
 		log.Printf("WARNING: forbidden_programs is disabled — added programs will not be killed until it is enabled and the service restarts")
 	}
 

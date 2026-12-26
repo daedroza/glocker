@@ -26,11 +26,12 @@ func TestNextFlip(t *testing.T) {
 	if !strings.HasPrefix(fmtWhen(at, sat), "Mon 18:00") {
 		t.Errorf("got %s", fmtWhen(at, sat))
 	}
-	d := &Doc{Main: &File{Root: mustParse(t, "sudoers:\n  enabled: true\n  allow_windows:\n    - {start: \"18:00\", end: \"20:00\", days: [Mon]}\n")}}
-	if got := gateBanner(d, mon10.Add(9*time.Hour), true); !got.alert || !strings.Contains(got.text, "open until 20:00 (in 1h 00m)") {
+	d := &Doc{Main: &File{Root: mustParse(t, "focus:\n  sudoers: true\n")}}
+	if got := gateBanner(d, mon10, true); !got.alert || !strings.Contains(got.text, "sudo blocked during focus") {
 		t.Errorf("banner = %+v", got)
 	}
-	if got := gateBanner(d, mon10, false); got.alert || !strings.Contains(got.text, "blocked until 18:00") {
+	dOff := &Doc{Main: &File{Root: mustParse(t, "focus:\n  sudoers: false\n")}}
+	if got := gateBanner(dOff, mon10, false); got.alert || !strings.Contains(got.text, "sudo control off") {
 		t.Errorf("banner = %+v", got)
 	}
 	if _, _, ok := nextFlip(nil, mon10); ok {

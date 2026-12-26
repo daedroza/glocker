@@ -145,7 +145,7 @@ func TestHandleWebTrackingRequest_DomainsDisabled(t *testing.T) {
 	domainCache.mu.Unlock()
 	t.Cleanup(ClearDomainCache)
 
-	cfg := &config.Config{Domains: config.DomainsConfig{Enabled: false}}
+	cfg := &config.Config{Focus: config.FocusConfig{Domains: false}}
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "blocked.example"
 	w := httptest.NewRecorder()
@@ -191,9 +191,7 @@ func TestHandleReportRequest(t *testing.T) {
 			Enabled: true,
 			LogFile: tmpFile.Name(),
 		}},
-		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled: false,
-		},
+		ViolationTracking: config.ViolationTrackingConfig{},
 	}
 
 	report := state.ContentReport{
@@ -235,7 +233,7 @@ func TestHandleReportRequest_IgnoresDashboard(t *testing.T) {
 
 	cfg := &config.Config{
 		Content:           config.ContentConfig{Monitoring: config.ContentMonitoringConfig{Enabled: true, LogFile: tmpFile.Name()}},
-		ViolationTracking: config.ViolationTrackingConfig{Enabled: false},
+		ViolationTracking: config.ViolationTrackingConfig{},
 	}
 
 	// A content report for the dashboard itself must be ignored, not logged —

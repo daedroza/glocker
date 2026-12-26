@@ -72,12 +72,9 @@ func initConfig(confPath string, in io.Reader, interactive bool) (initResult, er
 	out := string(raw)
 
 	env := detectEnv()
-	res.sudoRestricted = true // the sample ships sudoers.enabled: true
 	r := bufio.NewReader(in)
 	if interactive {
 		env.login = ask(r, fmt.Sprintf("Your Linux login (whose sudo is restricted + desktop tracked) [%s]: ", env.login), env.login)
-		res.sudoRestricted = !strings.HasPrefix(strings.ToLower(
-			ask(r, "Enable the sudo restriction? (sample blocks sudo during a small daily window) [Y/n]: ", "y")), "n")
 		if strings.HasPrefix(strings.ToLower(ask(r, "Sync to a hosted glockpeek dashboard? [y/N]: ", "n")), "y") {
 			url := ask(r, "  glockpeek URL [https://my.glockerapp.com]: ", "https://my.glockerapp.com")
 			out = setStanzaScalar(out, "sync", "enabled", "true")
@@ -102,10 +99,6 @@ func initConfig(confPath string, in io.Reader, interactive bool) (initResult, er
 	// lines, the glocklock violation command, the nudge examples. Fill them all.
 	out = strings.ReplaceAll(out, config.PlaceholderUser, env.login)
 
-	if !res.sudoRestricted {
-		out = setStanzaScalar(out, "sudoers", "enabled", "false")
-	}
-
 	// Desktop session, X11 only (on Wayland the tools find the session themselves,
 	// so these are ignored — leave the sample's harmless defaults there).
 	if env.display != "" {
@@ -119,8 +112,6 @@ func initConfig(confPath string, in io.Reader, interactive bool) (initResult, er
 	if env.suspend != "systemctl suspend" {
 		out = strings.ReplaceAll(out, `"systemctl suspend"`, `"`+env.suspend+`"`)
 	}
-
-	res.sudoWindowLine = lineOf(out, "sudoers", "allow_windows")
 
 	if err := os.WriteFile(confPath, []byte(out), 0o644); err != nil {
 		return res, fmt.Errorf("writing %s: %w", confPath, err)

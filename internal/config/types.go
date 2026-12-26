@@ -62,14 +62,10 @@ type Domain struct {
 }
 
 // SudoersConfig controls sudo access restrictions.
-// AllowWindows names the semantic explicitly: sudo is ALLOWED during these
-// windows (and blocked outside them). An empty list means sudo is always
-// blocked while sudoers enforcement is enabled.
 type SudoersConfig struct {
-	Enabled            bool         `yaml:"enabled"`
 	AllowedSudoersLine string       `yaml:"allowed_sudoers_line"`
 	BlockedSudoersLine string       `yaml:"blocked_sudoers_line"`
-	AllowWindows       []TimeWindow `yaml:"allow_windows"`
+	AllowWindows       []TimeWindow `yaml:"allow_windows,omitempty"` // legacy, kept for v1 config compatibility
 }
 
 // MailConfig configures outbound transactional email (Mailgun-backed) — used by
@@ -85,11 +81,11 @@ type MailConfig struct {
 	Region   string `yaml:"region"`    // "us" (default) or "eu"
 }
 
-// DomainsConfig groups everything about domain blocking: the on/off switch, the
-// hosts file, the browsers to close on a block, the nudge run when a blocked
-// domain is loaded, the temporary-unblock rules, and the block list itself.
+// DomainsConfig groups everything about domain blocking: the hosts file, the
+// browsers to close on a block, the nudge run when a blocked domain is loaded,
+// the temporary-unblock rules, and the block list itself. Participation in a
+// focus session is controlled by FocusConfig.Domains.
 type DomainsConfig struct {
-	Enabled     bool     `yaml:"enabled"` // route blocked domains to 127.0.0.1 in /etc/hosts
 	HostsPath   string   `yaml:"hosts_path"`
 	KillOnBlock []string `yaml:"kill_on_block,omitempty"` // browsers killed on `glocker -block` to flush their DNS cache
 	// BlockedAccessCommand runs when you actually load a blocked domain (an
@@ -119,7 +115,7 @@ type PanicConfig struct {
 // a change an older config can't load as-is (a rename, removal or change of
 // meaning), and add the matching step to internal/editor/migrate.go. New keys
 // are optional with a default and don't bump it.
-const CurrentConfigVersion = 1
+const CurrentConfigVersion = 2
 
 // LogDir holds all of glocker's runtime log files (mutable state → /var).
 const LogDir = "/var/log/glocker"
@@ -182,8 +178,8 @@ type ExtensionKeywordsConfig struct {
 }
 
 // ViolationTrackingConfig controls violation threshold tracking and enforcement.
+// Participation in a focus session is controlled by FocusConfig.ViolationTracking.
 type ViolationTrackingConfig struct {
-	Enabled           bool   `yaml:"enabled"`
 	MaxViolations     int    `yaml:"max_violations"`
 	TimeWindowMinutes int    `yaml:"time_window_minutes"`
 	Command           string `yaml:"command"`
@@ -208,44 +204,67 @@ type LifecycleConfig struct {
 	Reasons []string `yaml:"reasons"`
 }
 
-// MindfulUninstallConfig gates `glocker -uninstall` behind a metronome-paced
-// typing challenge (see internal/mindful): characters of a random sentence are
-// revealed one at a time and must be typed as they appear, which forces
-// presence and breaks the automatic "reach for uninstall" habit path. Enabled
-// is the top-level switch; the remaining fields tune the challenge. Any field
-// left at zero falls back to the internal/mindful defaults (interval 1s,
-// deadline 2s, grace 1.2s, 1 line).
-type MindfulUninstallConfig struct {
-	Enabled    bool     `yaml:"enabled"`
-	IntervalMs int      `yaml:"interval_ms"`         // per-character reveal cadence
-	DeadlineMs int      `yaml:"deadline_ms"`         // grace after a char is revealed before a miss resets
-	GraceMs    int      `yaml:"grace_ms"`            // pause before the first character is revealed
-	Lines      int      `yaml:"lines"`               // base sentences chained into one target (friction tier)
-	Sentences  []string `yaml:"sentences,omitempty"` // optional custom sentence pool (empty = built-in pool)
-
-	// Recency escalation: when there is a prior uninstall within RecencyHours in
-	// the lifecycle ledger, the current uninstall is treated as a repeat and the
-	// challenge is raised to RecentLines. This is what makes "once is fine, twice
-	// is hard" work.
-	RecencyHours int `yaml:"recency_hours"` // lookback window; 0 disables escalation
-	RecentLines  int `yaml:"recent_lines"`  // sentences to chain on a repeat (0 = no escalation)
+// FocusConfig selects which blockers participate when a focus session is active.
+// While focus is idle or paused, none of these blockers run.
+type FocusConfig struct {
+	Domains           bool `yaml:"domains"`
+	Programs          bool `yaml:"programs"`
+	Sudoers           bool `yaml:"sudoers"`
+	ViolationTracking bool `yaml:"violation_tracking"`
 }
 
-// Mindful-uninstall tuning defaults, applied to any field left unset so a user's
-// config only needs `enabled` (the timings are sensible for everyone).
+// MindfulTier overrides base mindful typing-challenge parameters for one
+// action. Zero fields inherit from MindfulConfig.
+type MindfulTier struct {
+	IntervalMs   int      `yaml:"interval_ms,omitempty"`
+	DeadlineMs   int      `yaml:"deadline_ms,omitempty"`
+	GraceMs      int      `yaml:"grace_ms,omitempty"`
+	Lines        int      `yaml:"lines,omitempty"`
+	Sentences    []string `yaml:"sentences,omitempty"`
+	RecencyHours int      `yaml:"recency_hours,omitempty"`
+	RecentLines  int      `yaml:"recent_lines,omitempty"`
+}
+
+// ResolvedMindful holds fully defaulted parameters for one mindful gate run.
+type ResolvedMindful struct {
+	Enabled      bool
+	IntervalMs   int
+	DeadlineMs   int
+	GraceMs      int
+	Lines        int
+	Sentences    []string
+	RecencyHours int
+	RecentLines  int
+}
+
+// MindfulConfig is the shared typing-challenge configuration for uninstall,
+// timed pause, and hard (permanent) pause.
+type MindfulConfig struct {
+	Enabled      bool        `yaml:"enabled"`
+	IntervalMs   int         `yaml:"interval_ms"`         // per-character reveal cadence
+	DeadlineMs   int         `yaml:"deadline_ms"`         // grace after a char is revealed before a miss resets
+	GraceMs      int         `yaml:"grace_ms"`            // pause before the first character is revealed
+	Lines        int         `yaml:"lines"`               // base sentences chained into one target (friction tier)
+	Sentences    []string    `yaml:"sentences,omitempty"` // optional custom sentence pool (empty = built-in pool)
+	RecencyHours int         `yaml:"recency_hours"`       // lookback window; 0 disables escalation
+	RecentLines  int         `yaml:"recent_lines"`        // sentences to chain on a repeat (0 = no escalation)
+	Uninstall    MindfulTier `yaml:"uninstall,omitempty"`
+	Pause        MindfulTier `yaml:"pause,omitempty"`
+	HardPause    MindfulTier `yaml:"hard_pause,omitempty"`
+}
+
+// Mindful tuning defaults.
 const (
 	DefaultMindfulIntervalMs   = 1000 // per-character reveal cadence
 	DefaultMindfulDeadlineMs   = 2000 // grace after a char before a miss resets
 	DefaultMindfulGraceMs      = 1200 // pause before the first character
 	DefaultMindfulLines        = 1    // base sentences per challenge
-	DefaultMindfulRecencyHours = 24   // repeat-uninstall lookback window
+	DefaultMindfulRecencyHours = 24   // repeat-action lookback window
 	DefaultMindfulRecentLines  = 3    // longer challenge on a repeat within the window
 )
 
-// WithDefaults fills any unset (zero) tuning field with its default, so the sample
-// config can carry just `enabled` and everything else is built-in. Escalation is on
-// by default; set recent_lines equal to lines to neutralise it.
-func (m MindfulUninstallConfig) WithDefaults() MindfulUninstallConfig {
+// WithDefaults fills any unset (zero) base tuning field with its default.
+func (m MindfulConfig) WithDefaults() MindfulConfig {
 	if m.IntervalMs <= 0 {
 		m.IntervalMs = DefaultMindfulIntervalMs
 	}
@@ -265,6 +284,55 @@ func (m MindfulUninstallConfig) WithDefaults() MindfulUninstallConfig {
 		m.RecentLines = DefaultMindfulRecentLines
 	}
 	return m
+}
+
+// TierFor resolves effective mindful parameters for "uninstall", "pause", or
+// "hard_pause". Hard pause defaults to a higher line count than timed pause.
+func (m MindfulConfig) TierFor(action string) ResolvedMindful {
+	base := m.WithDefaults()
+	out := ResolvedMindful{
+		Enabled:      base.Enabled,
+		IntervalMs:   base.IntervalMs,
+		DeadlineMs:   base.DeadlineMs,
+		GraceMs:      base.GraceMs,
+		Lines:        base.Lines,
+		Sentences:    base.Sentences,
+		RecencyHours: base.RecencyHours,
+		RecentLines:  base.RecentLines,
+	}
+	var tier MindfulTier
+	switch action {
+	case "uninstall":
+		tier = m.Uninstall
+	case "pause":
+		tier = m.Pause
+	case "hard_pause":
+		tier = m.HardPause
+		out.Lines = max(out.Lines*2, 2)
+		out.RecentLines = max(out.RecentLines, 4)
+	}
+	if tier.IntervalMs > 0 {
+		out.IntervalMs = tier.IntervalMs
+	}
+	if tier.DeadlineMs > 0 {
+		out.DeadlineMs = tier.DeadlineMs
+	}
+	if tier.GraceMs > 0 {
+		out.GraceMs = tier.GraceMs
+	}
+	if tier.Lines > 0 {
+		out.Lines = tier.Lines
+	}
+	if len(tier.Sentences) > 0 {
+		out.Sentences = tier.Sentences
+	}
+	if tier.RecencyHours > 0 {
+		out.RecencyHours = tier.RecencyHours
+	}
+	if tier.RecentLines > 0 {
+		out.RecentLines = tier.RecentLines
+	}
+	return out
 }
 
 // HeartbeatConfig controls the glockdoc liveness watchdog. It is consumed at
@@ -297,8 +365,8 @@ type ForbiddenProgram struct {
 }
 
 // ProgramsConfig controls forbidden-program killing.
+// Participation in a focus session is controlled by FocusConfig.Programs.
 type ProgramsConfig struct {
-	Enabled       bool               `yaml:"enabled"`
 	CheckInterval int                `yaml:"check_interval_seconds"`
 	List          []ForbiddenProgram `yaml:"list"`
 }
@@ -318,15 +386,19 @@ type Config struct {
 	// stanza. Required when sudoers is enabled.
 	User string `yaml:"user"`
 
+	// Focus session blocker participation (single source of truth for enabling
+	// domains, programs, sudoers, and violation tracking).
+	Focus FocusConfig `yaml:"focus"`
+
 	// Blocking mechanisms.
 	Domains  DomainsConfig  `yaml:"domains"`
 	Programs ProgramsConfig `yaml:"programs"`
 	Content  ContentConfig  `yaml:"content"`
 	Sudoers  SudoersConfig  `yaml:"sudoers"`
 
-	// Uninstall friction & accountability.
-	MindfulUninstall MindfulUninstallConfig `yaml:"mindful_uninstall"`
-	Lifecycle        LifecycleConfig        `yaml:"lifecycle"`
+	// Friction gates & accountability.
+	Mindful   MindfulConfig   `yaml:"mindful"`
+	Lifecycle LifecycleConfig `yaml:"lifecycle"`
 
 	// Accountability & telemetry.
 	ViolationTracking ViolationTrackingConfig `yaml:"violation_tracking"`

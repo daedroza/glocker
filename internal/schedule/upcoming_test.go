@@ -22,7 +22,10 @@ func win(startMin, endMin int) config.TimeWindow {
 }
 
 func domainCfg(d config.Domain) *config.Config {
-	return &config.Config{Domains: config.DomainsConfig{Enabled: true, List: []config.Domain{d}}}
+	return &config.Config{
+		Focus:   config.FocusConfig{Domains: true},
+		Domains: config.DomainsConfig{List: []config.Domain{d}},
+	}
 }
 
 func TestUpcomingDomainBlockStarts(t *testing.T) {
@@ -70,10 +73,13 @@ func TestUpcomingReportsReblockAfterALift(t *testing.T) {
 }
 
 func TestUpcomingIgnoresDistantAndPermanentDomains(t *testing.T) {
-	cfg := &config.Config{Domains: config.DomainsConfig{Enabled: true, List: []config.Domain{
-		{Name: "permanent.example", BlockWindows: nil},                           // always blocked, never flips
-		{Name: "later.example", BlockWindows: []config.TimeWindow{win(60, 120)}}, // outside the horizon
-	}}}
+	cfg := &config.Config{
+		Focus: config.FocusConfig{Domains: true},
+		Domains: config.DomainsConfig{List: []config.Domain{
+			{Name: "permanent.example", BlockWindows: nil},                           // always blocked, never flips
+			{Name: "later.example", BlockWindows: []config.TimeWindow{win(60, 120)}}, // outside the horizon
+		}},
+	}
 
 	if got := Upcoming(cfg, base, DefaultHorizon); len(got) != 0 {
 		t.Errorf("want no changes, got %+v", got)
@@ -82,7 +88,7 @@ func TestUpcomingIgnoresDistantAndPermanentDomains(t *testing.T) {
 
 func TestUpcomingDisabledMechanismsAreSilent(t *testing.T) {
 	cfg := domainCfg(config.Domain{Name: "youtube.com", BlockWindows: []config.TimeWindow{win(7, 120)}})
-	cfg.Domains.Enabled = false
+	cfg.Focus.Domains = false
 
 	if got := Upcoming(cfg, base, DefaultHorizon); len(got) != 0 {
 		t.Errorf("want no changes when domain blocking is off, got %+v", got)
@@ -91,11 +97,12 @@ func TestUpcomingDisabledMechanismsAreSilent(t *testing.T) {
 
 func TestUpcomingProgramKillAndSudoLock(t *testing.T) {
 	cfg := &config.Config{
-		Programs: config.ProgramsConfig{Enabled: true, List: []config.ForbiddenProgram{
+		Focus: config.FocusConfig{Programs: true, Sudoers: true},
+		Programs: config.ProgramsConfig{List: []config.ForbiddenProgram{
 			// Allowed until 10 minutes from now, killed outside that window.
 			{Name: "steam", AllowWindows: []config.TimeWindow{win(-60, 10)}},
 		}},
-		Sudoers: config.SudoersConfig{Enabled: true, AllowWindows: []config.TimeWindow{win(-60, 3)}},
+		Sudoers: config.SudoersConfig{AllowWindows: []config.TimeWindow{win(-60, 3)}},
 	}
 
 	got := Upcoming(cfg, base, DefaultHorizon)
@@ -124,9 +131,12 @@ func TestUpcomingProgramExtensionLapsing(t *testing.T) {
 	})
 
 	// Killed 24/7, but a runtime grant is keeping it alive for 8 more minutes.
-	cfg := &config.Config{Programs: config.ProgramsConfig{Enabled: true, List: []config.ForbiddenProgram{
-		{Name: "firefox-esr", Extendible: true},
-	}}}
+	cfg := &config.Config{
+		Focus: config.FocusConfig{Programs: true},
+		Programs: config.ProgramsConfig{List: []config.ForbiddenProgram{
+			{Name: "firefox-esr", Extendible: true},
+		}},
+	}
 	// Anchor to real now (truncated to the minute so it lines up with the
 	// minute-by-minute scan), NOT the fixed `base`: the extension store drops
 	// grants that already lapsed relative to time.Now(), so a hardcoded past date

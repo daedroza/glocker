@@ -220,7 +220,7 @@ func main() {
 		}
 		managedUser, needSudoers := "", false
 		if cfg, err := config.LoadConfig(); err == nil {
-			managedUser, needSudoers = cfg.User, cfg.Sudoers.Enabled
+			managedUser, needSudoers = cfg.User, cfg.Focus.Sudoers
 		}
 		fmt.Println("── Capabilities ──")
 		for _, r := range envcheck.Check(needSudoers) {
@@ -338,8 +338,8 @@ func main() {
 		// refused rather than silently bypassed. Every uninstall is gated;
 		// upgrades no longer uninstall (glocker -install swaps in place), so there
 		// is no "maintenance" bypass to abuse.
-		if uninstallCfg.MindfulUninstall.Enabled {
-			mc := uninstallCfg.MindfulUninstall.WithDefaults()
+		if uninstallCfg.Mindful.Enabled {
+			mc := uninstallCfg.Mindful.TierFor("uninstall")
 
 			// Recency escalation: if the ledger shows a recent uninstall, treat
 			// this as a repeat and raise the challenge. The current uninstall
@@ -797,7 +797,7 @@ func main() {
 	// Warn if the machine is missing a capability glocker relies on (systemd,
 	// visudo, or a watchdog scheduler). The daemon warns and keeps running — it's already installed, and stopping enforcement
 	// would fail open.
-	envcheck.LogWarnings(envcheck.Check(cfg.Sudoers.Enabled), log.Printf)
+	envcheck.LogWarnings(envcheck.Check(cfg.Focus.Sudoers), log.Printf)
 
 	// Restore program extensions so the rolling-24h cooldown survives restarts.
 	if err := state.LoadProgramExtensions(); err != nil {
@@ -810,11 +810,11 @@ func main() {
 	}
 
 	// Start monitoring goroutines
-	if cfg.Programs.Enabled {
+	if cfg.Focus.Programs {
 		go monitoring.MonitorForbiddenPrograms(cfg)
 	}
 
-	if cfg.ViolationTracking.Enabled {
+	if cfg.Focus.ViolationTracking {
 		go monitoring.MonitorViolations(cfg)
 	}
 
@@ -825,7 +825,7 @@ func main() {
 	// Start the web server that serves the /blocked page for hosts-blocked domains
 	// and the browser-extension endpoints (/report, /keywords, /sse). Needed
 	// whenever domain blocking or content monitoring is on.
-	if cfg.Domains.Enabled || cfg.Content.Monitoring.Enabled {
+	if cfg.Focus.Domains || cfg.Content.Monitoring.Enabled {
 		go web.StartWebTrackingServer(cfg)
 	}
 

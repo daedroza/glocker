@@ -86,25 +86,25 @@ func TestInitConfigInteractive(t *testing.T) {
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "conf.yaml")
 	sample := "user: \"yourusername\"\n" +
-		"sudoers:\n  enabled: true\n" +
+		"focus:\n  sudoers: false\n" +
 		"sync:\n  enabled: false\n  glockpeek_url: \"http://127.0.0.1:4317\"\n  token: \"\"\n  encrypt: false\n" +
 		"accountability:\n  enabled: false\n  buddy_emails: []\n"
 	if err := os.WriteFile(conf+".sample", []byte(sample), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// answers: login, restrict-sudo (n), hosted (y), url, token, buddy email
-	answers := "alice\nn\ny\nhttps://my.glockerapp.com\ntok_123\nbuddy@x.com\n"
+	// answers: login, hosted (y), url, token, buddy email
+	answers := "alice\ny\nhttps://my.glockerapp.com\ntok_123\nbuddy@x.com\n"
 	res, err := initConfig(conf, strings.NewReader(answers), true)
 	if err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	if !res.hosted || res.sudoRestricted {
-		t.Errorf("result = %+v, want hosted=true sudoRestricted=false", res)
+	if !res.hosted {
+		t.Errorf("result = %+v, want hosted=true", res)
 	}
 	s := string(mustRead(t, conf))
 	for _, want := range []string{
 		`user: "alice"`,
-		"sudoers:\n  enabled: false",
+		"focus:\n  sudoers: false",
 		"sync:\n  enabled: true",
 		`glockpeek_url: "https://my.glockerapp.com"`,
 		`token: "tok_123"`,

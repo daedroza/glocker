@@ -18,7 +18,7 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 	// Clean up expired temporary unblocks
 	CleanupExpiredUnblocks(now)
 
-	if cfg.Domains.Enabled {
+	if cfg.Focus.Domains {
 		blockedDomains := GetDomainsToBlock(cfg, now)
 		slog.Debug("Domains to block determined", "count", len(blockedDomains))
 		slog.Debug("Updating hosts file", "enabled", true)
@@ -34,7 +34,7 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 		}
 	}
 
-	if cfg.Sudoers.Enabled {
+	if cfg.Focus.Sudoers {
 		slog.Debug("Updating sudoers configuration", "enabled", true)
 		if err := UpdateSudoers(cfg, now, dryRun, false); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
@@ -52,7 +52,7 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 		}
 	}
 
-	if cfg.Programs.Enabled {
+	if cfg.Focus.Programs {
 		slog.Debug("Forbidden programs monitoring", "enabled", true)
 		// Note: Forbidden programs are monitored in a separate goroutine
 		// This is just for status reporting

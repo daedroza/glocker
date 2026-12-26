@@ -35,25 +35,13 @@ func fmtWhen(t, now time.Time) string {
 	return fmt.Sprintf("%s (in %dh %02dm)", clock, int(d.Hours()), int(d.Minutes())%60)
 }
 
-// sudoNote describes the sudo window right now, e.g. "sudo open until 20:00
-// (in 1h 00m)".
+// sudoNote describes sudo restriction state based on focus.sudoers.
 func sudoNote(d *Doc, now time.Time) string {
-	s := path(d.cfg(), "sudoers")
-	if !getBool(s, "enabled") {
+	f := path(d.cfg(), "focus")
+	if !getBool(f, "sudoers") {
 		return "sudo control off"
 	}
-	allowed, at, ok := nextFlip(windows(s, "allow_windows"), now)
-	switch {
-	case allowed && ok:
-		// at is the first blocked minute; window ends are inclusive.
-		return "sudo open until " + fmtWhen(at.Add(-time.Minute), now)
-	case allowed:
-		return "sudo always open"
-	case ok:
-		return "sudo blocked until " + fmtWhen(at, now)
-	default:
-		return "this config never allows sudo"
-	}
+	return "sudo blocked during focus"
 }
 
 // gateBanner is the banner for a non-root user (readOnly) or root.

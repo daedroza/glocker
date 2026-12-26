@@ -178,7 +178,7 @@ func killMatchingProcesses(cfg *config.Config, programName string) {
 	// original behavior of recording on detection rather than success.
 	_, matched := terminateMatching(programName)
 	if matched > 0 {
-		if cfg.ViolationTracking.Enabled {
+		if cfg.Focus.ViolationTracking {
 			RecordViolation(cfg, "forbidden_program", programName, fmt.Sprintf("Killed %d process(es)", matched))
 		}
 		// Persist so the kill reaches glockpeek — RecordViolation above is in-memory

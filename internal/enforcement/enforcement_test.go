@@ -337,8 +337,8 @@ func TestIsSudoAllowed_Enabled(t *testing.T) {
 	currentDay := now.Weekday().String()[:3]
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{Sudoers: true},
 		Sudoers: config.SudoersConfig{
-			Enabled: true,
 			AllowWindows: []config.TimeWindow{
 				{
 					Start: "09:00",
@@ -362,9 +362,7 @@ func TestIsSudoAllowed_Enabled(t *testing.T) {
 
 func TestIsSudoAllowed_Disabled(t *testing.T) {
 	cfg := &config.Config{
-		Sudoers: config.SudoersConfig{
-			Enabled: false,
-		},
+		Focus: config.FocusConfig{Sudoers: false},
 	}
 
 	now := time.Now()
@@ -441,8 +439,8 @@ func TestInitialEnforcement_CleansHostsWhenDomainsDisabled(t *testing.T) {
 	}
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{Domains: false},
 		Domains: config.DomainsConfig{
-			Enabled:   false,
 			HostsPath: hostsPath,
 			List:      []config.Domain{{Name: "youtube.com"}},
 		},

@@ -14,7 +14,7 @@ import (
 // user's sudo path, the drop-in would restrict nothing, and it returns
 // sudoplan.ErrNotTakenOver. /etc/sudoers itself is never edited.
 func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bool) error {
-	if !cfg.Sudoers.Enabled && !forceBlock {
+	if !cfg.Focus.Sudoers && !forceBlock {
 		return nil
 	}
 	sys := sudoplan.Default()
@@ -35,7 +35,7 @@ func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bo
 // IsSudoAllowed determines if sudo access should be allowed at the given time
 // based on the configured time windows.
 func IsSudoAllowed(cfg *config.Config, now time.Time) bool {
-	if !cfg.Sudoers.Enabled {
+	if !cfg.Focus.Sudoers {
 		return true // If not enabled, don't restrict
 	}
 

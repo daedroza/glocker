@@ -30,8 +30,8 @@ func plainInfo(cfg *config.Config) string {
 
 func TestGetStatusResponse(t *testing.T) {
 	cfg := &config.Config{
+		Focus: config.FocusConfig{Domains: true},
 		Domains: config.DomainsConfig{
-			Enabled: true,
 			List: []config.Domain{
 				{Name: "example.com"}, // No time windows = always blocked by default
 			},
@@ -60,9 +60,7 @@ func TestGetStatusResponse_ShowsRuntimeAdditions(t *testing.T) {
 	sudoTakenOver = func() bool { return true }
 
 	cfg := &config.Config{
-		Domains:  config.DomainsConfig{Enabled: true},
-		Programs: config.ProgramsConfig{Enabled: true},
-		Sudoers:  config.SudoersConfig{Enabled: true},
+		Focus: config.FocusConfig{Domains: true, Programs: true, Sudoers: true},
 	}
 
 	response := plainStatus(cfg)
@@ -511,8 +509,8 @@ func extendTestConfig(t *testing.T) *config.Config {
 	})
 
 	return &config.Config{
+		Focus: config.FocusConfig{Programs: true},
 		Programs: config.ProgramsConfig{
-			Enabled: true,
 			List: []config.ForbiddenProgram{
 				{Name: "firefox-esr", Extendible: true},
 				{Name: "chromium"}, // not extendible
@@ -633,8 +631,8 @@ func TestGetStatusResponse_ShowsRecentViolationDetails(t *testing.T) {
 	t.Cleanup(state.ClearViolations)
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{ViolationTracking: true},
 		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled:           true,
 			MaxViolations:     5,
 			TimeWindowMinutes: 60,
 		},
@@ -669,8 +667,8 @@ func TestGetStatusResponse_NoViolationDetailsWhenNoneRecent(t *testing.T) {
 	t.Cleanup(state.ClearViolations)
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{ViolationTracking: true},
 		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled:           true,
 			MaxViolations:     5,
 			TimeWindowMinutes: 60,
 		},
@@ -698,8 +696,8 @@ func TestGetStatusResponse_TruncatesViolationDetails(t *testing.T) {
 	t.Cleanup(state.ClearViolations)
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{ViolationTracking: true},
 		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled:           true,
 			MaxViolations:     20,
 			TimeWindowMinutes: 60,
 		},
@@ -739,7 +737,7 @@ func TestGetStatusResponse_SudoNotTakenOver(t *testing.T) {
 	defer func(f func() bool) { sudoTakenOver = f }(sudoTakenOver)
 	sudoTakenOver = func() bool { return false }
 
-	response := plainStatus(&config.Config{Sudoers: config.SudoersConfig{Enabled: true}})
+	response := plainStatus(&config.Config{Focus: config.FocusConfig{Sudoers: true}})
 	if !strings.Contains(response, "not restricted") {
 		t.Errorf("status should say sudo isn't restricted without a takeover:\n%s", response)
 	}
@@ -752,8 +750,7 @@ func TestGetStatusResponse_DomainsDisabledAndForcedLockWhenSudoDisabled(t *testi
 	sudoTakenOver = func() bool { return true }
 
 	cfg := &config.Config{
-		Domains: config.DomainsConfig{Enabled: false},
-		Sudoers: config.SudoersConfig{Enabled: false},
+		Focus: config.FocusConfig{Domains: false, Sudoers: false},
 	}
 	got := plainStatus(cfg)
 	if !strings.Contains(got, "off") {

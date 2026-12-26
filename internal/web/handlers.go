@@ -53,7 +53,7 @@ func HandleWebTrackingRequest(cfg *config.Config, w http.ResponseWriter, r *http
 
 	slog.Debug("Web tracking request received", "host", host, "url", r.URL.String(), "method", r.Method)
 
-	if !cfg.Domains.Enabled {
+	if !cfg.Focus.Domains {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 		return
@@ -73,7 +73,7 @@ func HandleWebTrackingRequest(cfg *config.Config, w http.ResponseWriter, r *http
 		// lock threshold); LogBlockedAccess persists it to the reports log so the
 		// syncer ships it to glockpeek too — otherwise blocked-domain hits never
 		// reach the dashboard (only the extension's keyword reports do).
-		if cfg.ViolationTracking.Enabled {
+		if cfg.Focus.ViolationTracking {
 			monitoring.RecordViolation(cfg, "web_access", host, r.URL.String())
 		}
 		if err := LogBlockedAccess(cfg, host, r.URL.String()); err != nil {
@@ -148,7 +148,7 @@ func isHostBlocked(host string) (bool, string) {
 		log.Printf("Failed to load config for domain check: %v", err)
 		return false, ""
 	}
-	if !freshCfg.Domains.Enabled {
+	if !freshCfg.Focus.Domains {
 		return false, ""
 	}
 
@@ -337,7 +337,7 @@ func HandleReportRequest(cfg *config.Config, w http.ResponseWriter, r *http.Requ
 	}
 
 	// Record violation
-	if cfg.ViolationTracking.Enabled {
+	if cfg.Focus.ViolationTracking {
 		monitoring.RecordViolation(cfg, "content_report", report.Domain, report.URL)
 	}
 

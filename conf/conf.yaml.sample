@@ -25,7 +25,7 @@
 # may not need one at all (glockpeek defaults to local mode + sqlite).
 
 # Config format version. glocker -install converts older configs; leave it alone.
-config_version: 1
+config_version: 2
 
 # ── General ───────────────────────────────────────────────────────────────────
 # Log verbosity: debug | info | warn | error
@@ -35,12 +35,21 @@ log_level: "info"
 # monitor (whose desktop session to track). Required when sudoers is enabled.
 user: "yourusername"
 
+# ── Focus mode ────────────────────────────────────────────────────────────────
+# All blockers default to off. Enable the ones you want here (via `sudo glocker
+# -edit`), then start a session with `glocker -focus 30m` (or `8h30m` /
+# `permanent`). While focus is idle or paused, none of these blockers run.
+focus:
+  domains: false
+  programs: false
+  sudoers: false
+  violation_tracking: false
+
 # ── Blocking: domains ─────────────────────────────────────────────────────────
-# Everything about domain blocking: the switch, the hosts file, the browsers to
+# Everything about domain blocking: the hosts file, the browsers to
 # close on a block, the nudge when you hit a blocked site, temporary-unblock
-# rules, and the block list itself.
+# rules, and the block list itself. Turned on by focus.domains.
 domains:
-  enabled: true                 # route blocked domains to 127.0.0.1 in /etc/hosts
   hosts_path: "/etc/hosts"      # leave as-is unless you know why not
 
   # Browsers killed on every `glocker -block`, so their internal DNS cache is
@@ -93,7 +102,6 @@ domains:
 # no windows means killed 24/7. Mark a program `extendible: true` to allow a
 # one-hour `glocker -extend "<name>:reason"`, capped to once per rolling 24h.
 programs:
-  enabled: true
   check_interval_seconds: 5
   list:
     # No windows → killed 24/7. A game platform is a common always-off pick.
@@ -112,7 +120,7 @@ programs:
 content:
   # Log content-violation reports POSTed by the browser extension.
   monitoring:
-    enabled: true
+    enabled: false
     log_file: "/var/log/glocker/reports.log"
   # Keywords the extension watches for. url_keywords match the address,
   # content_keywords match page text, and whitelist pages are never scanned or
@@ -137,31 +145,24 @@ content:
 # Omarchy and Arch only) so these lines, in /etc/sudoers.d/glocker, are your only sudo path;
 # uninstall gives the original back. Elsewhere sudo is left alone.
 sudoers:
-  enabled: true
   allowed_sudoers_line: "yourusername ALL=(ALL) ALL"
   blocked_sudoers_line: "yourusername ALL=(ALL) NOPASSWD: /usr/sbin/pm-suspend, /usr/bin/journalctl"
-  # The default allows full sudo all day except 09:00–10:00 (a small demonstration
-  # no-sudo window). Edit these windows to set your own blocked periods.
-  allow_windows:
-    - start: "00:00"
-      end: "09:00"
-      days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    - start: "10:00"
-      end: "23:59"
-      days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
-# ── Uninstall ─────────────────────────────────────────────────────────────────
-# Mindful uninstall gate. When enabled, `glocker -uninstall` must first pass a
-# metronome-paced typing challenge: a random sentence is revealed one character
-# per second and you type each as it appears; a wrong key, falling behind, or the
-# terminal losing focus resets it. This breaks the reflex to bail out. Runs
-# client-side in your terminal; if enabled with no tty, the uninstall is refused.
-mindful_uninstall:
+# ── Mindful friction gate ─────────────────────────────────────────────────────
+# Shared typing challenge used by `glocker -pause`, `-pause permanent`, and
+# `-uninstall`. Hard/permanent pause defaults to a higher line count.
+mindful:
   enabled: true
-  # The timings (reveal cadence, deadlines, challenge length, repeat escalation)
-  # have built-in defaults — you only need `enabled`. Advanced: override any of
-  # interval_ms / deadline_ms / grace_ms / lines / recency_hours / recent_lines,
-  # or set `sentences:` to a custom pool.
+  # Optional shared overrides: interval_ms, deadline_ms, grace_ms, lines,
+  # recency_hours, recent_lines, sentences.
+  # Optional per-action overrides:
+  # pause:
+  #   lines: 1
+  # hard_pause:
+  #   lines: 2
+  #   recent_lines: 4
+  # uninstall:
+  #   lines: 1
 
 # Install/uninstall accountability. `glocker -uninstall` must cite one of these
 # reasons. All reasons are gated equally by the mindful gate above — upgrades no
@@ -181,7 +182,6 @@ lifecycle:
 # DISPLAY=:0 — on Wayland that yields an X11 overlay that native surfaces
 # (waybar etc.) stay clickable through.
 violation_tracking:
-  enabled: true
   max_violations: 5
   time_window_minutes: 60
   command: "sudo -u yourusername /usr/local/bin/glocklock"

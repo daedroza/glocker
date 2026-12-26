@@ -19,6 +19,46 @@ const versionKey = "config_version"
 
 var migrations = []func(*Doc) error{
 	0: func(*Doc) error { return nil }, // v1 only adds config_version itself
+	1: migrateV1ToV2,
+}
+
+// migrateV1ToV2 moves per-blocker `enabled` flags into `focus.*` and renames
+// `mindful_uninstall` to the commonized `mindful` stanza.
+func migrateV1ToV2(d *Doc) error {
+	root := d.cfg()
+	if root == nil {
+		return nil
+	}
+	pairs := [][2]string{
+		{"domains", "domains"},
+		{"programs", "programs"},
+		{"sudoers", "sudoers"},
+		{"violation_tracking", "violation_tracking"},
+	}
+	for _, p := range pairs {
+		sec := mapGet(root, p[0])
+		if sec == nil {
+			continue
+		}
+		en := mapGet(sec, "enabled")
+		if en == nil {
+			continue
+		}
+		focus := ensure(root, "focus", yaml.MappingNode)
+		if mapGet(focus, p[1]) == nil {
+			mapSet(focus, p[1], boolNode(en.Value == "true"))
+		}
+		mapDel(sec, "enabled")
+	}
+	if old := mapGet(root, "mindful_uninstall"); old != nil && mapGet(root, "mindful") == nil {
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "mindful_uninstall" {
+				root.Content[i].Value = "mindful"
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // Version is the config's config_version (0 when absent).

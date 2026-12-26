@@ -96,7 +96,7 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 	// required one is missing (no systemd to run the service, or no visudo while
 	// sudoers management is on) — installing something that won't work is worse
 	// than refusing. Merely-degrading gaps (no watchdog scheduler) are warnings.
-	envResults := envcheck.Check(cfg.Sudoers.Enabled)
+	envResults := envcheck.Check(cfg.Focus.Sudoers)
 	if err := envcheck.Verify(envResults); err != nil {
 		return fmt.Errorf("cannot install: %w", err)
 	}

@@ -76,7 +76,7 @@ func InitialEnforcement(cfg *config.Config) {
 	CleanupExpiredUnblocks(now)
 
 	var timeWindowState map[string]bool
-	if cfg.Domains.Enabled {
+	if cfg.Focus.Domains {
 		// Cache the list of domains with time windows (small list, typically <10)
 		// Domains without time windows are always blocked by default, so we only cache time-windowed domains
 		var timeWindowDomains []config.Domain
@@ -148,7 +148,7 @@ func InitialEnforcement(cfg *config.Config) {
 
 	// Update sudoers
 	sudoersLocked := false
-	if cfg.Sudoers.Enabled {
+	if cfg.Focus.Sudoers {
 		if err := UpdateSudoers(cfg, now, false, false); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
 		}
@@ -199,7 +199,7 @@ func EnforcementCheck(cfg *config.Config) {
 	enforcementState.mu.RUnlock()
 
 	currentTempUnblocks := len(state.GetTempUnblocks())
-	if cfg.Domains.Enabled {
+	if cfg.Focus.Domains {
 		// 1. Check if temp unblocks changed
 		if currentTempUnblocks != lastTempUnblockCount {
 			hostsNeedsUpdate = true
@@ -251,7 +251,7 @@ func EnforcementCheck(cfg *config.Config) {
 	}
 
 	// 4. Check if sudoers lock state changed
-	if cfg.Sudoers.Enabled {
+	if cfg.Focus.Sudoers {
 		currentSudoersLocked := !isSudoersAllowed(cfg, now)
 		if currentSudoersLocked != lastSudoersLocked {
 			sudoersNeedsUpdate = true
@@ -270,7 +270,7 @@ func EnforcementCheck(cfg *config.Config) {
 			mergeRuntimeDomains(freshCfg) // re-apply in-memory `-block` additions
 			blockedDomains := GetDomainsToBlock(freshCfg, now)
 
-			if freshCfg.Domains.Enabled {
+			if freshCfg.Focus.Domains {
 				if err := UpdateHosts(freshCfg, blockedDomains, false); err != nil {
 					log.Printf("ERROR updating hosts: %v", err)
 				} else {
@@ -302,18 +302,18 @@ func EnforcementCheck(cfg *config.Config) {
 
 	// Build time window state BEFORE acquiring lock to avoid deadlock
 	var timeWindowState map[string]bool
-	if cfg.Domains.Enabled {
+	if cfg.Focus.Domains {
 		timeWindowState = buildTimeWindowState(now)
 	} else {
 		timeWindowState = make(map[string]bool)
 	}
-	sudoersLocked := cfg.Sudoers.Enabled && !isSudoersAllowed(cfg, now)
+	sudoersLocked := cfg.Focus.Sudoers && !isSudoersAllowed(cfg, now)
 
 	// Update state
 	enforcementState.mu.Lock()
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = currentTempUnblocks
-	if cfg.Sudoers.Enabled {
+	if cfg.Focus.Sudoers {
 		enforcementState.lastSudoersLocked = sudoersLocked
 	}
 	enforcementState.lastEnforcement = now

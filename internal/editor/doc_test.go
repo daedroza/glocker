@@ -208,8 +208,15 @@ func TestMigrateStampsVersionOnce(t *testing.T) {
 	}
 	ch, err := d.Changes()
 	must(t, err)
-	if len(ch) != 1 || string(ch[0].New) != "config_version: 1\n"+mainYAML {
-		t.Fatalf("changes = %+v", ch)
+	if len(ch) != 1 {
+		t.Fatalf("changes = %d", len(ch))
+	}
+	migrated := string(ch[0].New)
+	if !strings.HasPrefix(migrated, "config_version: 2\n") {
+		t.Fatalf("missing config_version: 2 prefix:\n%s", migrated)
+	}
+	if strings.Contains(migrated, "enabled:") || !strings.Contains(migrated, "focus:") {
+		t.Fatalf("expected enabled flags migrated into focus:\n%s", migrated)
 	}
 	_, err = d.Write(ch, "")
 	must(t, err)
@@ -223,5 +230,31 @@ func TestMigrateStampsVersionOnce(t *testing.T) {
 	}
 	if ch, _ := d.Changes(); len(ch) != 0 {
 		t.Fatalf("current config changed on migrate: %+v", ch)
+	}
+}
+
+func TestMigrateV1ToV2(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "conf.yaml")
+	raw := "config_version: 1\nuser: \"alice\"\ndomains:\n  enabled: true\n  hosts_path: \"/etc/hosts\"\nprograms:\n  enabled: false\nsudoers:\n  enabled: true\nviolation_tracking:\n  enabled: true\nmindful_uninstall:\n  enabled: true\n  lines: 2\n"
+	must(t, os.WriteFile(p, []byte(raw), 0o644))
+	d, err := Load(p)
+	must(t, err)
+	from, err := d.Migrate()
+	must(t, err)
+	if from != 1 {
+		t.Fatalf("from = %d, want 1", from)
+	}
+	ch, err := d.Changes()
+	must(t, err)
+	if len(ch) != 1 {
+		t.Fatalf("changes = %d", len(ch))
+	}
+	cfg, err := config.ParseConfig(ch[0].New, filepath.Dir(p))
+	must(t, err)
+	if cfg.ConfigVersion != 2 || !cfg.Focus.Domains || cfg.Focus.Programs || !cfg.Focus.Sudoers || !cfg.Focus.ViolationTracking {
+		t.Fatalf("unexpected migrated focus config: %+v (version %d)", cfg.Focus, cfg.ConfigVersion)
+	}
+	if !cfg.Mindful.Enabled || cfg.Mindful.Lines != 2 {
+		t.Fatalf("unexpected migrated mindful config: %+v", cfg.Mindful)
 	}
 }

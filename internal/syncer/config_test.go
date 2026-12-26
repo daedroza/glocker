@@ -90,13 +90,13 @@ func (c *configServer) storedHash() string {
 func sampleConfig() *config.Config {
 	tru := true
 	cfg := &config.Config{User: "noufal"}
-	cfg.Domains.Enabled = true
+	cfg.Focus.Domains = true
 	cfg.Domains.List = []config.Domain{
 		{Name: "always.com"},
 		{Name: "reddit.com", BlockWindows: []config.TimeWindow{{Start: "09:00", End: "17:00", Days: []string{"Mon"}}}},
 	}
 	cfg.Domains.Unblocking.MaxPerDay = 3
-	cfg.Programs.Enabled = true
+	cfg.Focus.Programs = true
 	cfg.Programs.CheckInterval = 5
 	cfg.Programs.List = []config.ForbiddenProgram{
 		{Name: "brave"},
@@ -106,11 +106,11 @@ func sampleConfig() *config.Config {
 	cfg.Content.Keywords.URLKeywords = []string{"porn", "goon"}
 	cfg.Content.Keywords.ContentKeywords = []string{"gooning"}
 	cfg.Content.Keywords.Whitelist = []string{"a.com", "b.com"}
-	cfg.ViolationTracking.Enabled = true
+	cfg.Focus.ViolationTracking = true
 	cfg.ViolationTracking.MaxViolations = 5
 	cfg.ViolationTracking.TimeWindowMinutes = 60
 	cfg.UsageMonitor.Enabled = true
-	cfg.Sudoers.Enabled = true
+	cfg.Focus.Sudoers = true
 	cfg.Sudoers.AllowWindows = []config.TimeWindow{{Start: "10:00", End: "18:00", Days: []string{"Mon"}}}
 	cfg.Panic.Duration = 30
 	cfg.Sync.Enabled = true

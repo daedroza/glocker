@@ -77,7 +77,7 @@ func Upcoming(cfg *config.Config, now time.Time, horizon time.Duration) []Change
 	}
 	var changes []Change
 
-	if cfg.Domains.Enabled {
+	if cfg.Focus.Domains {
 		for _, d := range cfg.Domains.List {
 			// Permanently blocked and not unblockable: no flip is possible.
 			if len(d.BlockWindows) == 0 && !d.Unblockable {
@@ -95,7 +95,7 @@ func Upcoming(cfg *config.Config, now time.Time, horizon time.Duration) []Change
 		}
 	}
 
-	if cfg.Programs.Enabled {
+	if cfg.Focus.Programs {
 		state.ProgramsMu.RLock()
 		programs := make([]config.ForbiddenProgram, len(cfg.Programs.List))
 		copy(programs, cfg.Programs.List)
@@ -112,7 +112,7 @@ func Upcoming(cfg *config.Config, now time.Time, horizon time.Duration) []Change
 		}
 	}
 
-	if cfg.Sudoers.Enabled {
+	if cfg.Focus.Sudoers {
 		lockedAt := func(t time.Time) bool { return !enforcement.IsSudoAllowed(cfg, t) }
 		if at, ok := firstTightening(now, horizon, lockedAt); ok {
 			changes = append(changes, Change{At: at, Kind: KindSudo})

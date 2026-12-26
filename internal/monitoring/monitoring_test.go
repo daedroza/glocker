@@ -16,8 +16,8 @@ func TestRecordViolation(t *testing.T) {
 	state.ClearViolations()
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{ViolationTracking: true},
 		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled:           true,
 			MaxViolations:     5,
 			TimeWindowMinutes: 60,
 			Command:           "",
@@ -49,8 +49,8 @@ func TestCountRecentViolations(t *testing.T) {
 	state.ClearViolations()
 
 	cfg := &config.Config{
+		Focus: config.FocusConfig{ViolationTracking: true},
 		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled:           true,
 			TimeWindowMinutes: 60,
 		},
 	}
@@ -161,9 +161,7 @@ func TestRecordViolation_Disabled(t *testing.T) {
 	state.ClearViolations()
 
 	cfg := &config.Config{
-		ViolationTracking: config.ViolationTrackingConfig{
-			Enabled: false,
-		},
+		Focus: config.FocusConfig{ViolationTracking: false},
 	}
 
 	// Record a violation

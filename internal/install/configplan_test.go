@@ -93,7 +93,7 @@ func TestFreshInstallConvertsSourceAndCopiesPersonal(t *testing.T) {
 		t.Errorf("fresh install took a backup: %s", b)
 	}
 	got := read(t, paths.installed)
-	if !strings.HasPrefix(got, "config_version: 1\n# my config\n") {
+	if !strings.HasPrefix(got, "config_version: 2\n# my config\n") || !strings.Contains(got, "focus:\n  domains: true") {
 		t.Errorf("installed config:\n%s", got)
 	}
 	if read(t, filepath.Join(filepath.Dir(paths.installed), "conf.d/personal-domains.yaml")) != personal {
@@ -119,7 +119,7 @@ func TestUpgradeKeepsAndConvertsInstalled(t *testing.T) {
 	if p.replace || p.from != 0 {
 		t.Fatalf("replace=%v from=%d", p.replace, p.from)
 	}
-	if got := read(t, paths.installed); got != "config_version: 1\n"+v0Config {
+	if got := read(t, paths.installed); !strings.HasPrefix(got, "config_version: 2\n") || strings.Contains(got, "enabled:") || !strings.Contains(got, "focus:\n  domains: true") {
 		t.Errorf("converted config:\n%s", got)
 	}
 	if read(t, persPath) != personal {

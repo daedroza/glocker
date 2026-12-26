@@ -29,7 +29,7 @@ func TestViewingDoesNotEdit(t *testing.T) {
 
 func TestSectionLayoutAndReasonsPath(t *testing.T) {
 	secs := sections()
-	var sudoSec, mindfulSec *section
+	var sudoSec, mindfulSec, focusSec *section
 	for _, s := range secs {
 		if s.title == "Lifecycle" {
 			t.Fatal("Lifecycle section should be hidden from the editor UI")
@@ -40,9 +40,15 @@ func TestSectionLayoutAndReasonsPath(t *testing.T) {
 		if s.title == "Sudo" {
 			sudoSec = s
 		}
-		if s.title == "Mindful uninstall" {
+		if s.title == "Mindful" {
 			mindfulSec = s
 		}
+		if s.title == "Focus" {
+			focusSec = s
+		}
+	}
+	if focusSec == nil {
+		t.Fatal("missing Focus section")
 	}
 	if sudoSec == nil {
 		t.Fatal("missing Sudo section")
@@ -53,7 +59,7 @@ func TestSectionLayoutAndReasonsPath(t *testing.T) {
 		}
 	}
 	if mindfulSec == nil {
-		t.Fatal("missing Mindful uninstall section")
+		t.Fatal("missing Mindful section")
 	}
 
 	p := filepath.Join(t.TempDir(), "conf.yaml")

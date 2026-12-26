@@ -66,8 +66,13 @@ func sections() []*section {
 			{key: "log_level", label: "Log level", kind: kEnum, opts: []string{"debug", "info", "warn", "error"},
 				help: "How much the daemon writes to the journal."},
 		}},
-		{title: "Domains", help: "Websites blocked through /etc/hosts.", path: []string{"domains"}, state: enabledState, fields: []field{
-			{key: "enabled", label: "Domain blocking", kind: kBool, help: "Master switch for website blocking."},
+		{title: "Focus", help: "Which blockers turn on during a focus session (`glocker -focus 30m` / `permanent`).", path: []string{"focus"}, fields: []field{
+			{key: "domains", label: "Domain blocking", kind: kBool, help: "Block configured domains while focus is active."},
+			{key: "programs", label: "Program blocking", kind: kBool, help: "Kill configured programs while focus is active."},
+			{key: "sudoers", label: "Sudo blocking", kind: kBool, help: "Restrict sudo while focus is active."},
+			{key: "violation_tracking", label: "Violation tracking", kind: kBool, help: "Count violations and run the lock command while focus is active."},
+		}},
+		{title: "Domains", help: "Websites blocked through /etc/hosts while focus is active.", path: []string{"domains"}, fields: []field{
 			{kind: kCustom, custom: (*app).domainRows},
 			{kind: kHeader, label: "Advanced"},
 			{key: "kill_on_block", label: "Restart on block", kind: kList, zero: "none",
@@ -82,31 +87,31 @@ func sections() []*section {
 			{key: "max_per_day", label: "Passes per day", kind: kInt, zero: "unlimited", help: "Cap on unblocks per calendar day. 0 is unlimited."},
 			{key: "log_file", label: "Log file", kind: kStr},
 		}},
-		{title: "Programs", help: "Programs killed by process name.", path: []string{"programs"}, state: enabledState, fields: []field{
-			{key: "enabled", label: "Program blocking", kind: kBool, help: "Master switch for killing programs."},
+		{title: "Programs", help: "Programs killed by process name while focus is active.", path: []string{"programs"}, fields: []field{
 			{key: "check_interval_seconds", label: "Check every", kind: kInt, unit: " s", help: "How often running processes are checked."},
 			{kind: kCustom, custom: (*app).programRows},
 		}},
-		{title: "Sudo", help: "Controls sudo access with allowed and restricted sudoers lines.", path: []string{"sudoers"}, state: enabledState, fields: []field{
-			{key: "enabled", label: "Sudo control", kind: kBool, help: "Enable sudo control using the lines below."},
+		{title: "Sudo", help: "Sudoers lines used when focus blocks or allows sudo.", path: []string{"sudoers"}, fields: []field{
 			{kind: kHeader, label: "Advanced"},
 			{key: "allowed_sudoers_line", label: "Allowed line", kind: kStr, validate: notEmpty, help: "sudoers line in effect when sudo is allowed."},
 			{key: "blocked_sudoers_line", label: "Restricted line", kind: kStr, validate: notEmpty, help: "sudoers line in effect when sudo is blocked."},
 		}},
-		{title: "Mindful uninstall", help: "`glocker -uninstall` requires a valid reason and a sentence typed as it is revealed.", path: []string{"mindful_uninstall"}, state: enabledState, fields: []field{
-			{key: "enabled", label: "Typing challenge", kind: kBool, help: "Require the challenge before uninstalling."},
+		{title: "Mindful", help: "Typing challenge for pause, hard pause, and uninstall.", path: []string{"mindful"}, state: enabledState, fields: []field{
+			{key: "enabled", label: "Typing challenge", kind: kBool, help: "Require the challenge before pausing or uninstalling."},
 			{path: []string{"lifecycle"}, key: "reasons", label: "Uninstall reasons", kind: kList, help: "`glocker -uninstall` must give one of these."},
 			{kind: kHeader, label: "Tuning"},
 			{key: "interval_ms", label: "Reveal every", kind: kInt, unit: " ms", zero: dflt(config.DefaultMindfulIntervalMs), help: "Time between revealed characters."},
 			{key: "deadline_ms", label: "Miss after", kind: kInt, unit: " ms", zero: dflt(config.DefaultMindfulDeadlineMs), help: "A character not typed within this resets the challenge."},
 			{key: "grace_ms", label: "Start delay", kind: kInt, unit: " ms", zero: dflt(config.DefaultMindfulGraceMs), help: "Pause before the first character."},
-			{key: "lines", label: "Sentences", kind: kInt, zero: dflt(config.DefaultMindfulLines), help: "Sentences to type on a normal uninstall."},
-			{key: "recency_hours", label: "Repeat window", kind: kInt, unit: " h", zero: dflt(config.DefaultMindfulRecencyHours), help: "An uninstall within this many hours of the last counts as a repeat."},
-			{key: "recent_lines", label: "Sentences on repeat", kind: kInt, zero: dflt(config.DefaultMindfulRecentLines), help: "Sentences to type on a repeat uninstall."},
+			{key: "lines", label: "Sentences", kind: kInt, zero: dflt(config.DefaultMindfulLines), help: "Base sentences for pause and uninstall."},
+			{key: "recency_hours", label: "Repeat window", kind: kInt, unit: " h", zero: dflt(config.DefaultMindfulRecencyHours), help: "A repeat within this many hours escalates the challenge."},
+			{key: "recent_lines", label: "Sentences on repeat", kind: kInt, zero: dflt(config.DefaultMindfulRecentLines), help: "Sentences to type on a repeat action."},
 			{key: "sentences", label: "Custom sentences", kind: kList, zero: "built-in", help: "Your own sentence pool. Empty uses the built-in one."},
+			{kind: kHeader, label: "Hard pause"},
+			{key: "hard_pause.lines", label: "Sentences (hard)", kind: kInt, zero: "default (2)", help: "Base sentences for `-pause permanent`."},
+			{key: "hard_pause.recent_lines", label: "On repeat (hard)", kind: kInt, zero: "default (4)", help: "Sentences for repeat `-pause permanent`."},
 		}},
-		{title: "Violations", help: "Too many blocked attempts in a short time runs a command, usually a screen lock.", path: []string{"violation_tracking"}, state: enabledState, fields: []field{
-			{key: "enabled", label: "Violation tracking", kind: kBool},
+		{title: "Violations", help: "Too many blocked attempts in a short time runs a command, usually a screen lock.", path: []string{"violation_tracking"}, fields: []field{
 			{key: "max_violations", label: "Threshold", kind: kInt, help: "Violations that trigger the command."},
 			{key: "time_window_minutes", label: "Within", kind: kInt, unit: " min", help: "Window the threshold is counted over."},
 			{key: "command", label: "Command", kind: kStr, help: "Run when the threshold is crossed."},

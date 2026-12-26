@@ -146,8 +146,8 @@ func TestValidateConfig_ValidConfig(t *testing.T) {
 
 func TestValidateConfig_SudoersEnabled(t *testing.T) {
 	cfg := &Config{
-		// Invalid: sudoers enabled but the top-level user is empty.
-		Sudoers: SudoersConfig{Enabled: true},
+		// Invalid: focus.sudoers enabled but the top-level user is empty.
+		Focus: FocusConfig{Sudoers: true},
 	}
 
 	err := ValidateConfig(cfg)
@@ -158,8 +158,8 @@ func TestValidateConfig_SudoersEnabled(t *testing.T) {
 
 func TestValidateConfig_ForbiddenPrograms(t *testing.T) {
 	cfg := &Config{
+		Focus: FocusConfig{Programs: true},
 		Programs: ProgramsConfig{
-			Enabled: true,
 			List: []ForbiddenProgram{
 				{Name: ""}, // Invalid: empty program name
 			},
@@ -235,14 +235,19 @@ func TestSetupLogging(t *testing.T) {
 }
 
 func TestMindfulWithDefaults(t *testing.T) {
-	got := MindfulUninstallConfig{Enabled: true}.WithDefaults() // all tuning unset
+	got := (MindfulConfig{Enabled: true}).TierFor("uninstall") // all tuning unset
 	if got.IntervalMs != DefaultMindfulIntervalMs || got.DeadlineMs != DefaultMindfulDeadlineMs ||
 		got.GraceMs != DefaultMindfulGraceMs || got.Lines != DefaultMindfulLines ||
 		got.RecencyHours != DefaultMindfulRecencyHours || got.RecentLines != DefaultMindfulRecentLines {
 		t.Errorf("defaults not applied: %+v", got)
 	}
-	// An explicit value is preserved.
-	if got := (MindfulUninstallConfig{IntervalMs: 500}).WithDefaults(); got.IntervalMs != 500 {
-		t.Errorf("explicit interval_ms overridden: %d", got.IntervalMs)
+	hard := (MindfulConfig{Enabled: true}).TierFor("hard_pause")
+	if hard.Lines <= got.Lines || hard.RecentLines <= got.RecentLines {
+		t.Errorf("hard_pause should default harder than base: base=%+v hard=%+v", got, hard)
+	}
+	// An explicit tier override wins over base and default.
+	over := (MindfulConfig{Enabled: true, IntervalMs: 500, HardPause: MindfulTier{Lines: 5}}).TierFor("hard_pause")
+	if over.IntervalMs != 500 || over.Lines != 5 {
+		t.Errorf("override not applied: %+v", over)
 	}
 }

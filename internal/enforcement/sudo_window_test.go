@@ -11,10 +11,10 @@ import (
 // allow sudo at 01:00 on Tuesday, and the live check must agree with
 // IsSudoAllowed (which -status previews from).
 func TestIsSudoersAllowed_OvernightWindow(t *testing.T) {
-	cfg := &config.Config{Sudoers: config.SudoersConfig{
-		Enabled:      true,
-		AllowWindows: []config.TimeWindow{{Start: "22:00", End: "02:00", Days: []string{"Mon"}}},
-	}}
+	cfg := &config.Config{
+		Focus:   config.FocusConfig{Sudoers: true},
+		Sudoers: config.SudoersConfig{AllowWindows: []config.TimeWindow{{Start: "22:00", End: "02:00", Days: []string{"Mon"}}}},
+	}
 	loc := time.UTC
 	cases := []struct {
 		at   time.Time

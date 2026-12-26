@@ -197,12 +197,12 @@ func buildConfigSnapshot(cfg *config.Config) cfgSnapshot {
 
 	return cfgSnapshot{
 		Services: cfgServices{
-			Hosts:             cfg.Domains.Enabled,
-			ForbiddenPrograms: cfg.Programs.Enabled,
+			Hosts:             cfg.Focus.Domains,
+			ForbiddenPrograms: cfg.Focus.Programs,
 			ContentMonitoring: cfg.Content.Monitoring.Enabled,
-			ViolationTracking: cfg.ViolationTracking.Enabled,
+			ViolationTracking: cfg.Focus.ViolationTracking,
 			UsageMonitor:      cfg.UsageMonitor.Enabled,
-			Sudoers:           cfg.Sudoers.Enabled,
+			Sudoers:           cfg.Focus.Sudoers,
 			Panic:             cfg.Panic.Enabled,
 			Sync:              cfg.Sync.Enabled,
 			SyncEncrypted:     cfg.Sync.Encryption(),

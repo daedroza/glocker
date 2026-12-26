@@ -40,15 +40,15 @@ func ValidateConfig(config *Config) error {
 	}
 
 	// Validate sudoers config
-	if config.Sudoers.Enabled {
+	if config.Focus.Sudoers {
 		if config.User == "" {
-			return fmt.Errorf("the top-level `user` cannot be empty when sudoers is enabled")
+			return fmt.Errorf("the top-level `user` cannot be empty when focus.sudoers is enabled")
 		}
 		if config.Sudoers.AllowedSudoersLine == "" {
-			return fmt.Errorf("sudoers.allowed_sudoers_line cannot be empty when sudoers is enabled")
+			return fmt.Errorf("sudoers.allowed_sudoers_line cannot be empty when focus.sudoers is enabled")
 		}
 		if config.Sudoers.BlockedSudoersLine == "" {
-			return fmt.Errorf("sudoers.blocked_sudoers_line cannot be empty when sudoers is enabled")
+			return fmt.Errorf("sudoers.blocked_sudoers_line cannot be empty when focus.sudoers is enabled")
 		}
 		for _, window := range config.Sudoers.AllowWindows {
 			if !isValidTime(window.Start) || !isValidTime(window.End) {
@@ -61,7 +61,7 @@ func ValidateConfig(config *Config) error {
 	}
 
 	// Validate forbidden programs config
-	if config.Programs.Enabled {
+	if config.Focus.Programs {
 		for _, program := range config.Programs.List {
 			if program.Name == "" {
 				return ErrEmptyProgramName
