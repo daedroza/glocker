@@ -119,7 +119,8 @@ func (a *app) domainRows() []row {
 			return nil
 		}
 		return a.textForm("Domain", "", "e.g. youtube.com", config.ValidateDomainName, func(v string) {
-			a.push(a.domainDetail(a.doc.AddDomain(v)))
+			e := a.doc.AddDomain(v)
+			setFlag(e.Node, "log_blocking", true)
 		})
 	}})
 	if len(a.doc.Packs) > 0 {
@@ -183,7 +184,6 @@ func (a *app) programRows() []row {
 			l := ensure(ensurePath(a.doc.cfg(), "programs"), "list", yaml.SequenceNode)
 			l.Style = 0
 			l.Content = append(l.Content, n)
-			a.push(a.programDetail(n))
 		})
 	}})
 }

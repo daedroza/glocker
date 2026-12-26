@@ -108,3 +108,51 @@ func TestSectionLayoutAndReasonsPath(t *testing.T) {
 		}
 	}
 }
+
+func TestAddDomainAndProgramStayOnListAndDefaultLogBlocking(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "conf.yaml")
+	must(t, os.WriteFile(p, []byte("user: \"tester\"\n"), 0o644))
+	d, err := Load(p)
+	must(t, err)
+	a := newApp(d, ".new")
+
+	// Simulate completing "+ Add domain".
+	var addDom row
+	for _, r := range a.domainRows() {
+		if r.label == "+ Add domain" {
+			addDom = r
+			break
+		}
+	}
+	addDom.act("enter")
+	fs := a.stack[len(a.stack)-1].(*formScreen)
+	// Mimic huh completing the form: pop then invoke done.
+	a.pop()
+	fs.done()
+	if len(a.stack) != 0 {
+		t.Fatalf("expected no detail screen pushed after adding domain, stack=%d", len(a.stack))
+	}
+	if got := d.Domains(); len(got) != 1 || !getBool(got[0].Node, "log_blocking") {
+		t.Fatalf("expected 1 domain added with log_blocking=true, got %+v", got)
+	}
+
+	// Verify "+ Add program" does not push programDetail on completion.
+	var addProg row
+	for _, r := range a.programRows() {
+		if r.label == "+ Add program" {
+			addProg = r
+			break
+		}
+	}
+	addProg.act("enter")
+	progForm := a.stack[len(a.stack)-1].(*formScreen)
+	a.pop()
+	progForm.done()
+	if len(a.stack) != 0 {
+		t.Fatalf("expected no detail screen pushed after adding program, stack=%d", len(a.stack))
+	}
+	list := path(d.cfg(), "programs", "list")
+	if list == nil || len(list.Content) != 1 {
+		t.Fatalf("expected 1 program added, got %+v", list)
+	}
+}
