@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -14,6 +15,22 @@ import (
 
 	"glocker/internal/config"
 )
+
+// flushDNSCacheFn is a package hook so tests can assert cache-flush behavior
+// without invoking resolvectl on the host.
+var flushDNSCacheFn = flushDNSCache
+
+// flushDNSCache clears systemd-resolved's stub cache on a best-effort basis so
+// newly blocked or unblocked hosts take effect without waiting for TTL expiry.
+func flushDNSCache() {
+	path, err := exec.LookPath("resolvectl")
+	if err != nil {
+		return
+	}
+	if out, err := exec.Command(path, "flush-caches").CombinedOutput(); err != nil {
+		slog.Debug("resolvectl flush-caches failed", "err", err, "output", strings.TrimSpace(string(out)))
+	}
+}
 
 // stripWWWPrefix removes a leading www. only if at least two labels remain, so
 // a real name like www.com is never collapsed to a bare TLD.
@@ -59,13 +76,13 @@ func splitManagedHosts(lines []string) (before, after []string, markerFound bool
 
 // writeFileAtomicPreserve atomically writes data to filePath while preserving
 // symlink targets, permissions, and ownership, and skips writing when the
-// existing content is already identical.
-func writeFileAtomicPreserve(filePath string, data []byte) error {
+// existing content is already identical. Reports whether the file changed.
+func writeFileAtomicPreserve(filePath string, data []byte) (bool, error) {
 	if target, err := filepath.EvalSymlinks(filePath); err == nil {
 		filePath = target
 	}
 	if current, err := os.ReadFile(filePath); err == nil && bytes.Equal(current, data) {
-		return nil
+		return false, nil
 	}
 	mode := os.FileMode(0o644)
 	uid, gid := -1, -1
@@ -77,21 +94,24 @@ func writeFileAtomicPreserve(filePath string, data []byte) error {
 	}
 	t, err := renameio.TempFile("", filePath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer t.Cleanup()
 	if _, err := t.Write(data); err != nil {
-		return err
+		return false, err
 	}
 	if err := t.Chmod(mode); err != nil {
-		return err
+		return false, err
 	}
 	if uid >= 0 && (uid != os.Getuid() || gid != os.Getgid()) {
 		if err := t.Chown(uid, gid); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return t.CloseAtomicallyReplace()
+	if err := t.CloseAtomicallyReplace(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // UpdateHosts updates the /etc/hosts file with blocked domains.
@@ -194,9 +214,13 @@ func UpdateHosts(cfg *config.Config, domains []string, dryRun bool) error {
 		}
 	}
 
-	if err := writeFileAtomicPreserve(hostsPath, buf.Bytes()); err != nil {
+	changed, err := writeFileAtomicPreserve(hostsPath, buf.Bytes())
+	if err != nil {
 		slog.Debug("Failed to write hosts file", "error", err, "path", hostsPath)
 		return fmt.Errorf("writing hosts file: %w", err)
+	}
+	if changed {
+		flushDNSCacheFn()
 	}
 	log.Printf("Hosts file update completed: %d domains written", written)
 
@@ -247,8 +271,12 @@ func CleanupHostsFile(cfg *config.Config) error {
 		out = backup
 	}
 
-	if err := writeFileAtomicPreserve(hostsPath, out); err != nil {
+	changed, err := writeFileAtomicPreserve(hostsPath, out)
+	if err != nil {
 		return fmt.Errorf("writing cleaned hosts file: %w", err)
+	}
+	if changed {
+		flushDNSCacheFn()
 	}
 	// Remove the backup after a clean restore so a later idle start can never
 	// overwrite newer user edits to /etc/hosts with a stale snapshot.

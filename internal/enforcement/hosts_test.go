@@ -140,3 +140,41 @@ func TestUpdateHosts_EndMarkerWWWAndDedupAndPreserve(t *testing.T) {
 		t.Fatalf("cleanup broke tail entry or left marker:\n%s", cleaned)
 	}
 }
+
+func TestHostsFlushesDNSCacheOnlyOnChange(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	if err := os.WriteFile(hostsPath, []byte("127.0.0.1 localhost\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origBackup := config.HostsBackupPath
+	origFlush := flushDNSCacheFn
+	config.HostsBackupPath = filepath.Join(dir, "hosts.orig")
+	flushes := 0
+	flushDNSCacheFn = func() { flushes++ }
+	t.Cleanup(func() {
+		config.HostsBackupPath = origBackup
+		flushDNSCacheFn = origFlush
+	})
+
+	cfg := hostsCfg(hostsPath)
+	if err := UpdateHosts(cfg, []string{"example.com"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if flushes != 1 {
+		t.Fatalf("flushes after UpdateHosts = %d, want 1", flushes)
+	}
+	// Identical rewrite skips write and cache flush.
+	if err := UpdateHosts(cfg, []string{"example.com"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if flushes != 1 {
+		t.Fatalf("flushes after identical UpdateHosts = %d, want 1", flushes)
+	}
+	if err := CleanupHostsFile(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if flushes != 2 {
+		t.Fatalf("flushes after CleanupHostsFile = %d, want 2", flushes)
+	}
+}

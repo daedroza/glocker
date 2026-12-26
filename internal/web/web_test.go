@@ -157,6 +157,37 @@ func TestHandleWebTrackingRequest_DomainsDisabled(t *testing.T) {
 	}
 }
 
+func TestHandleWebTrackingRequest_NoStoreOnBlockedRedirect(t *testing.T) {
+	dir := t.TempDir()
+	origFocus := state.FocusStatePath
+	state.FocusStatePath = dir + "/focus.json"
+	if _, err := state.StartFocus(time.Now(), time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	ClearDomainCache()
+	domainCache.mu.Lock()
+	domainCache.domains["blocked.example"] = &config.Domain{Name: "blocked.example"}
+	domainCache.mu.Unlock()
+	t.Cleanup(func() {
+		_ = state.ClearFocus()
+		state.FocusStatePath = origFocus
+		ClearDomainCache()
+	})
+
+	cfg := &config.Config{Focus: config.FocusConfig{Domains: true}}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "blocked.example"
+	w := httptest.NewRecorder()
+	HandleWebTrackingRequest(cfg, w, req)
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+}
+
 func TestIsHostBlocked_SubdomainOverridesCachedParent(t *testing.T) {
 	dir := t.TempDir()
 	origLoad := loadConfigFn

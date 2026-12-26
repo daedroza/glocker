@@ -82,7 +82,9 @@ func HandleWebTrackingRequest(cfg *config.Config, w http.ResponseWriter, r *http
 			go executeWebTrackingCommand(cfg, host, r)
 		}
 
-		// Redirect to localhost blocked page to avoid double violation
+		// Redirect to localhost blocked page to avoid double violation.
+		// Prevent browsers from caching the block redirect after focus ends.
+		w.Header().Set("Cache-Control", "no-store")
 		blockedURL := fmt.Sprintf("http://127.0.0.1/blocked?domain=%s&matched=%s&url=%s", host, matchedDomain, r.URL.String())
 		http.Redirect(w, r, blockedURL, http.StatusFound)
 	} else {
