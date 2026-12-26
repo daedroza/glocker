@@ -5,35 +5,12 @@ import (
 	"time"
 )
 
-// TempUnblock represents a temporarily unblocked domain with expiration time.
-type TempUnblock struct {
-	Domain    string
-	ExpiresAt time.Time
-}
-
 // ContentReport represents a content monitoring violation from the browser extension.
 type ContentReport struct {
 	URL       string `json:"url"`
 	Domain    string `json:"domain,omitempty"`
 	Trigger   string `json:"trigger"`
 	Timestamp int64  `json:"timestamp"`
-}
-
-// UnblockLogEntry represents a logged unblock event.
-type UnblockLogEntry struct {
-	UnblockTime time.Time `json:"unblock_time"`
-	RestoreTime time.Time `json:"restore_time"`
-	Reason      string    `json:"reason"`
-	Domain      string    `json:"domain"`
-}
-
-// UnblockStats contains statistics about unblock events.
-type UnblockStats struct {
-	TodayCount   int               `json:"today_count"`
-	TotalCount   int               `json:"total_count"`
-	TodayEntries []UnblockLogEntry `json:"today_entries"`
-	ReasonCounts map[string]int    `json:"reason_counts"`
-	DomainCounts map[string]int    `json:"domain_counts"`
 }
 
 // LifecycleLogEntry represents a logged install/uninstall event.
@@ -71,10 +48,6 @@ var (
 	lastEmailTimes = make(map[string]time.Time)
 	emailMutex     sync.RWMutex
 
-	// Temporary unblocks
-	tempUnblocks      []TempUnblock
-	tempUnblocksMutex sync.RWMutex
-
 	// SSE clients (for browser extension updates)
 	sseClients      []chan string
 	sseClientsMutex sync.RWMutex
@@ -86,7 +59,7 @@ var (
 
 	// ProgramsMu guards concurrent reads/writes of cfg.Programs.List
 	// (mutated at runtime by -block-app and read by monitoring, status, info,
-	// extend, and schedule preview).
+	// and schedule preview).
 	ProgramsMu sync.RWMutex
 )
 
@@ -141,40 +114,6 @@ func SetLastEmailTime(eventType string, t time.Time) {
 	emailMutex.Lock()
 	defer emailMutex.Unlock()
 	lastEmailTimes[eventType] = t
-}
-
-// Temporary unblock functions
-
-// GetTempUnblocks returns a copy of the temporary unblocks list.
-func GetTempUnblocks() []TempUnblock {
-	tempUnblocksMutex.RLock()
-	defer tempUnblocksMutex.RUnlock()
-	result := make([]TempUnblock, len(tempUnblocks))
-	copy(result, tempUnblocks)
-	return result
-}
-
-// AddTempUnblock adds a temporary unblock entry. The expiry is stored without
-// a monotonic clock reading so wall-clock comparison survives system suspend
-// (see SetPanicUntil for the full rationale).
-func AddTempUnblock(domain string, expiresAt time.Time) {
-	tempUnblocksMutex.Lock()
-	defer tempUnblocksMutex.Unlock()
-	tempUnblocks = append(tempUnblocks, TempUnblock{
-		Domain:    domain,
-		ExpiresAt: expiresAt.Round(0),
-	})
-}
-
-// SetTempUnblocks replaces the temporary unblocks list. Each entry's expiry
-// is normalised to wall-clock-only (Round(0)) so comparisons survive suspend.
-func SetTempUnblocks(unblocks []TempUnblock) {
-	tempUnblocksMutex.Lock()
-	defer tempUnblocksMutex.Unlock()
-	for i := range unblocks {
-		unblocks[i].ExpiresAt = unblocks[i].ExpiresAt.Round(0)
-	}
-	tempUnblocks = unblocks
 }
 
 // SSE client functions

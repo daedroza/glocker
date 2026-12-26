@@ -7,13 +7,9 @@ import (
 	"strconv"
 
 	"gopkg.in/yaml.v3"
-
-	"glocker/internal/config"
 )
 
 const includeTag = "!include"
-
-var weekDays = []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
 // body returns the top-level node of a document node.
 func body(doc *yaml.Node) *yaml.Node {
@@ -145,51 +141,6 @@ func indexOf(seq *yaml.Node, n *yaml.Node) int {
 	return -1
 }
 
-// windows decodes m[key] as a list of time windows.
-func windows(m *yaml.Node, key string) []config.TimeWindow {
-	var out []config.TimeWindow
-	if n := mapGet(m, key); n != nil {
-		_ = n.Decode(&out)
-	}
-	return out
-}
-
-func windowNode(w config.TimeWindow) *yaml.Node {
-	n := &yaml.Node{Kind: yaml.MappingNode}
-	mapSet(n, "start", strNode(w.Start))
-	mapSet(n, "end", strNode(w.End))
-	mapSet(n, "days", strSeq(w.Days))
-	return n
-}
-
-// setWindow replaces window i of m[key], or appends when i < 0. Existing nodes
-// are edited in place so their comments survive.
-func setWindow(m *yaml.Node, key string, i int, w config.TimeWindow) {
-	seq := ensure(m, key, yaml.SequenceNode)
-	seq.Style = 0
-	if i < 0 || i >= len(seq.Content) {
-		seq.Content = append(seq.Content, windowNode(w))
-		return
-	}
-	n := seq.Content[i]
-	mapSet(n, "start", strNode(w.Start))
-	mapSet(n, "end", strNode(w.End))
-	mapSet(n, "days", strSeq(w.Days))
-}
-
-// delWindow removes window i; an emptied list drops the key entirely so the
-// "no windows" default applies.
-func delWindow(m *yaml.Node, key string, i int) {
-	seq := mapGet(m, key)
-	if seq == nil || i >= len(seq.Content) {
-		return
-	}
-	removeAt(seq, i)
-	if len(seq.Content) == 0 {
-		mapDel(m, key)
-	}
-}
-
 func clone(n *yaml.Node) *yaml.Node {
 	if n == nil {
 		return nil
@@ -209,19 +160,4 @@ func ensurePath(m *yaml.Node, keys ...string) *yaml.Node {
 		m = ensure(m, k, yaml.MappingNode)
 	}
 	return m
-}
-
-// setWindows replaces m[key] with ws (keeping the list node and its comments);
-// an empty ws drops the key.
-func setWindows(m *yaml.Node, key string, ws []config.TimeWindow) {
-	if len(ws) == 0 {
-		mapDel(m, key)
-		return
-	}
-	seq := ensure(m, key, yaml.SequenceNode)
-	seq.Style = 0
-	seq.Content = nil
-	for _, w := range ws {
-		seq.Content = append(seq.Content, windowNode(w))
-	}
 }

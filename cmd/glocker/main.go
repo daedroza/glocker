@@ -70,18 +70,6 @@ func stripANSI(s string) string {
 	return ansiRE.ReplaceAllString(s, "")
 }
 
-// hasControlChar reports whether s contains any control character (incl. \r and
-// \n). Command arguments sent over the line-delimited socket must not — a newline
-// would inject a second command.
-func hasControlChar(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
 // printGroupedUsage renders `glocker -h` in labelled sections instead of one flat
 // alphabetical list. Descriptions come from the flag definitions (so they stay in
 // one place); -daemon, -conf and -replace-config are internal and intentionally
@@ -97,7 +85,7 @@ func printGroupedUsage() {
 	}{
 		{"Status & info", []string{"status", "info", "version"}},
 		{"Setup & lifecycle", []string{"init", "install", "edit", "uninstall", "note", "purge", "connect", "force"}},
-		{"Runtime controls", []string{"focus", "pause", "resume", "block", "block-app", "unblock", "add-keyword", "extend", "panic", "lock"}},
+		{"Runtime controls", []string{"focus", "pause", "resume", "block", "block-app", "add-keyword", "panic", "lock"}},
 		{"Sync", []string{"resync"}},
 		{"Diagnostics", []string{"check"}},
 	}
@@ -129,12 +117,10 @@ func main() {
 	uninstallNote := flag.String("note", "", "Optional free-form note to attach to -uninstall (e.g. context for the reason)")
 	daemonFlag := flag.Bool("daemon", false, "Run as daemon (for systemd service)")
 	usageAgentFlag := flag.Bool("usage-agent", false, "internal: uid-dropped usage capture agent (spawned by the daemon; not for direct use)")
-	statusFlag := flag.Bool("status", false, "Show runtime status (focus state, violations, temp unblocks, panic mode)")
+	statusFlag := flag.Bool("status", false, "Show runtime status (focus state, violations, panic mode)")
 	infoFlag := flag.Bool("info", false, "Show configuration info (domains, programs, sudo, keywords)")
-	blockHosts := flag.String("block", "", "Comma-separated list of hosts to add in memory to the always-block list for the active or next focus session")
+	blockHosts := flag.String("block", "", "Comma-separated list of hosts to add in memory to the block list for the active or next focus session")
 	blockApps := flag.String("block-app", "", "Comma-separated list of programs to add in memory to the forbidden-programs list for the active or next focus session")
-	unblockHosts := flag.String("unblock", "", "Comma-separated list of hosts to temporarily unblock (format: 'domain1,domain2:reason')")
-	extendProgram := flag.String("extend", "", "Grant a one-hour run extension for a forbidden program (format: 'program:reason'). Program must be marked extendible in the config; one grant per 24h.")
 	addKeyword := flag.String("add-keyword", "", "Comma-separated list of keywords to add in memory (legacy; browser extension install was removed)")
 	panicFlag := flag.Bool("panic", false, "Enter panic mode: suspend the system for panic.duration minutes, re-suspending on early wake")
 	focusFlag := flag.String("focus", "", "Start a focus session for a duration (e.g. 30m, 45m, 8h, 8h30m, or permanent)")
@@ -490,106 +476,7 @@ func main() {
 		}
 
 		log.Printf("Response: %s", strings.TrimSpace(response))
-		log.Println("Programs will be killed on sight (24/7).")
-		return
-	}
-
-	if *unblockHosts != "" {
-		// Parse format: "domain1,domain2:reason"
-		parts := strings.SplitN(*unblockHosts, ":", 2)
-		if len(parts) != 2 {
-			log.Fatal("ERROR: Reason required. Use format: 'domain1,domain2:reason'")
-		}
-
-		domains := strings.TrimSpace(parts[0])
-		reason := strings.TrimSpace(parts[1])
-
-		if domains == "" {
-			log.Fatal("ERROR: No domains specified")
-		}
-
-		if reason == "" {
-			log.Fatal("ERROR: Reason cannot be empty")
-		}
-		// Reject control characters outright — the socket protocol is line-delimited,
-		// so a newline is a command-injection attempt, and no legitimate domain or
-		// reason contains one. Deliberate and independent of the configured set (so
-		// it holds even when no reasons are configured), not a side effect of a
-		// string match failing.
-		if hasControlChar(domains) {
-			log.Fatal("invalid domain")
-		}
-		if hasControlChar(reason) {
-			log.Fatal("invalid reason")
-		}
-		// Then validate the reason against the configured set (the daemon checks it
-		// too, authoritatively) for a clean message listing the valid options.
-		if cfg, err := config.LoadConfig(); err == nil && len(cfg.Domains.Unblocking.Reasons) > 0 {
-			valid := false
-			for _, r := range cfg.Domains.Unblocking.Reasons {
-				if strings.EqualFold(reason, r) {
-					valid = true
-					break
-				}
-			}
-			if !valid {
-				log.Fatalf("invalid reason. Valid reasons: %s", strings.Join(cfg.Domains.Unblocking.Reasons, ", "))
-			}
-		}
-
-		conn, err := net.Dial("unix", ipc.SocketPath)
-		if err != nil {
-			log.Fatalf("Failed to connect to glocker service: %v", err)
-		}
-		defer conn.Close()
-
-		message := fmt.Sprintf("unblock:%s:%s\n", domains, reason)
-		conn.Write([]byte(message))
-
-		reader := bufio.NewReader(conn)
-		response, err := reader.ReadString('\n')
-		if err != nil {
-			log.Fatalf("Failed to read response: %v", err)
-		}
-
-		log.Printf("Response: %s", strings.TrimSpace(response))
-		return
-	}
-
-	if *extendProgram != "" {
-		parts := strings.SplitN(*extendProgram, ":", 2)
-		if len(parts) != 2 {
-			log.Fatal("ERROR: Reason required. Use format: 'program:reason'")
-		}
-		program := strings.TrimSpace(parts[0])
-		reason := strings.TrimSpace(parts[1])
-		if program == "" {
-			log.Fatal("ERROR: Program name cannot be empty")
-		}
-		if reason == "" {
-			log.Fatal("ERROR: Reason cannot be empty")
-		}
-
-		conn, err := net.Dial("unix", ipc.SocketPath)
-		if err != nil {
-			log.Fatalf("Failed to connect to glocker service: %v", err)
-		}
-		defer conn.Close()
-
-		message := fmt.Sprintf("extend:%s:%s\n", program, reason)
-		conn.Write([]byte(message))
-
-		reader := bufio.NewReader(conn)
-		response, err := reader.ReadString('\n')
-		if err != nil {
-			log.Fatalf("Failed to read response: %v", err)
-		}
-
-		trimmed := strings.TrimSpace(response)
-		log.Printf("Response: %s", trimmed)
-		if strings.HasPrefix(trimmed, "ERROR:") {
-			os.Exit(1)
-		}
+		log.Println("Programs will be killed on sight during focus sessions.")
 		return
 	}
 
@@ -835,11 +722,8 @@ func main() {
 	// would fail open.
 	envcheck.LogWarnings(envcheck.Check(cfg.Focus.Sudoers), log.Printf)
 
-	// Restore program extensions and persisted focus session so both survive
-	// restarts, in-place upgrades, and reboots.
-	if err := state.LoadProgramExtensions(); err != nil {
-		log.Printf("Warning: failed to load program extensions: %v", err)
-	}
+	// Restore persisted focus session so it survives restarts, in-place
+	// upgrades, and reboots.
 	if err := state.LoadFocus(); err != nil {
 		log.Printf("Warning: failed to load focus state: %v", err)
 	}
@@ -898,11 +782,8 @@ func main() {
 	log.Println("Performing initial enforcement...")
 	enforcement.InitialEnforcement(cfg)
 
-	// Main enforcement loop - only check for changes. The cadence is a fixed
-	// internal detail (the loop just detects time-window transitions, temp-unblock
-	// expiry, and hosts tampering), not a user knob, so it's a constant rather
-	// than config — which also removes the NewTicker(0) panic when the key was
-	// omitted.
+	// Main enforcement loop - only check for changes (focus transitions and
+	// hosts tampering). Fixed internal cadence to avoid NewTicker(0).
 	const enforceInterval = 60 * time.Second
 	ticker := time.NewTicker(enforceInterval)
 	defer ticker.Stop()

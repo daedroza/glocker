@@ -220,29 +220,6 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 		case "info":
 			response := cli.GetInfoResponse(cfg)
 			conn.Write([]byte(response))
-		case "unblock":
-			if len(parts) != 2 {
-				conn.Write([]byte("ERROR: Invalid format. Use 'unblock:domains:reason'\n"))
-				return
-			}
-			payload := strings.TrimSpace(parts[1])
-			payloadParts := strings.SplitN(payload, ":", 2)
-			if len(payloadParts) != 2 {
-				conn.Write([]byte("ERROR: Reason required. Use 'unblock:domains:reason'\n"))
-				return
-			}
-			domains := strings.TrimSpace(payloadParts[0])
-			reason := strings.TrimSpace(payloadParts[1])
-			if reason == "" {
-				conn.Write([]byte("ERROR: Reason cannot be empty\n"))
-				return
-			}
-			// Process unblock request and check for errors
-			if err := cli.ProcessUnblockRequest(cfg, domains, reason); err != nil {
-				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
-				return
-			}
-			conn.Write([]byte("OK: Unblock request received\n"))
 		case "block":
 			if len(parts) != 2 {
 				conn.Write([]byte("ERROR: Invalid format. Use 'block:domains'\n"))
@@ -262,28 +239,6 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 		case "panic":
 			conn.Write([]byte("OK: Entering panic mode\n"))
 			go cli.ProcessPanicRequest(cfg)
-		case "extend":
-			if len(parts) != 2 {
-				conn.Write([]byte("ERROR: Invalid format. Use 'extend:program:reason'\n"))
-				return
-			}
-			payload := strings.TrimSpace(parts[1])
-			payloadParts := strings.SplitN(payload, ":", 2)
-			if len(payloadParts) != 2 {
-				conn.Write([]byte("ERROR: Reason required. Use 'extend:program:reason'\n"))
-				return
-			}
-			program := strings.TrimSpace(payloadParts[0])
-			reason := strings.TrimSpace(payloadParts[1])
-			if program == "" || reason == "" {
-				conn.Write([]byte("ERROR: Program and reason cannot be empty\n"))
-				return
-			}
-			if err := cli.ProcessExtendRequest(cfg, program, reason); err != nil {
-				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
-				return
-			}
-			conn.Write([]byte(fmt.Sprintf("OK: Extension granted for %s\n", program)))
 		case "lock":
 			conn.Write([]byte("OK: Lock request received\n"))
 			go processLockRequest(cfg)
@@ -467,7 +422,7 @@ func processLockRequest(cfg *config.Config) {
 	slog.Debug("Processing lock request - forcing sudoers block")
 
 	now := time.Now()
-	// Force block sudoers regardless of time windows (forceBlock = true)
+	// Force block sudoers regardless of focus state (forceBlock = true)
 	if err := enforcement.UpdateSudoers(cfg, now, false, true); err != nil {
 		log.Printf("ERROR: Failed to lock sudoers: %v", err)
 	} else {

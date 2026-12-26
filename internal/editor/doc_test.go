@@ -87,15 +87,14 @@ func TestNoEditsNoChanges(t *testing.T) {
 func TestAddDomainGoesToPersonalFile(t *testing.T) {
 	d, err := Load(setup(t, true))
 	must(t, err)
-	e := d.AddDomain("news.com")
-	setWindow(e.Node, "block_windows", -1, config.TimeWindow{Start: "09:00", End: "17:00", Days: []string{"Mon"}})
+	d.AddDomain("news.com")
 	ch, err := d.Changes()
 	must(t, err)
 	if len(ch) != 1 || ch[0].File != d.Personal[0] {
 		t.Fatalf("changes = %+v", ch)
 	}
 	out := string(ch[0].New)
-	for _, want := range []string{"# mine", `name: "news.com"`, `start: "09:00"`, `days: ["Mon"]`} {
+	for _, want := range []string{"# mine", `name: "news.com"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
@@ -142,27 +141,6 @@ func TestTogglePack(t *testing.T) {
 	}
 }
 
-func TestValidateCatchesBadWindow(t *testing.T) {
-	d, err := Load(setup(t, true))
-	must(t, err)
-	e := d.Domains()[1]
-	setWindow(e.Node, "block_windows", -1, config.TimeWindow{Start: "25:00", End: "17:00", Days: []string{"Mon"}})
-	if err := d.Validate(); err == nil {
-		t.Fatal("expected a validation error")
-	}
-}
-
-func TestDeleteLastWindowDropsKey(t *testing.T) {
-	d, err := Load(setup(t, true))
-	must(t, err)
-	e := d.Domains()[0]
-	setWindow(e.Node, "block_windows", -1, config.TimeWindow{Start: "09:00", End: "10:00", Days: []string{"Mon"}})
-	delWindow(e.Node, "block_windows", 0)
-	if mapGet(e.Node, "block_windows") != nil {
-		t.Error("block_windows should be gone")
-	}
-}
-
 func TestSampleEditIsMinimal(t *testing.T) {
 	data, err := os.ReadFile("../../conf/conf.yaml.sample")
 	must(t, err)
@@ -170,8 +148,8 @@ func TestSampleEditIsMinimal(t *testing.T) {
 	must(t, os.WriteFile(p, data, 0o644))
 	d, err := Load(p)
 	must(t, err)
-	unb := path(d.cfg(), "domains", "unblocking")
-	mapSet(unb, "max_per_day", intNode(3))
+	vt := path(d.cfg(), "violation_tracking")
+	mapSet(vt, "max_violations", intNode(3))
 	ch, err := d.Changes()
 	must(t, err)
 	if len(ch) != 1 {
@@ -187,7 +165,7 @@ func TestSampleEditIsMinimal(t *testing.T) {
 			diffs = append(diffs, b[i])
 		}
 	}
-	if len(diffs) != 1 || !strings.Contains(diffs[0], "max_per_day: 3") {
+	if len(diffs) != 1 || !strings.Contains(diffs[0], "max_violations: 3") {
 		t.Errorf("diffs = %q", diffs)
 	}
 }
@@ -208,12 +186,15 @@ func TestMigrateStampsVersionOnce(t *testing.T) {
 	}
 	ch, err := d.Changes()
 	must(t, err)
-	if len(ch) != 1 {
-		t.Fatalf("changes = %d", len(ch))
+	if len(ch) != 2 {
+		t.Fatalf("changes = %d, want 2 (main + personal include)", len(ch))
+	}
+	if strings.Contains(string(ch[1].New), "unblockable:") || !strings.Contains(string(ch[1].New), "# mine") {
+		t.Fatalf("expected personal include to drop unblockable while keeping comments:\n%s", ch[1].New)
 	}
 	migrated := string(ch[0].New)
-	if !strings.HasPrefix(migrated, "config_version: 2\n") {
-		t.Fatalf("missing config_version: 2 prefix:\n%s", migrated)
+	if !strings.HasPrefix(migrated, "config_version: 3\n") {
+		t.Fatalf("missing config_version: 3 prefix:\n%s", migrated)
 	}
 	if strings.Contains(migrated, "enabled:") || !strings.Contains(migrated, "focus:") {
 		t.Fatalf("expected enabled flags migrated into focus:\n%s", migrated)
@@ -251,10 +232,149 @@ func TestMigrateV1ToV2(t *testing.T) {
 	}
 	cfg, err := config.ParseConfig(ch[0].New, filepath.Dir(p))
 	must(t, err)
-	if cfg.ConfigVersion != 2 || !cfg.Focus.Domains || cfg.Focus.Programs || !cfg.Focus.Sudoers || !cfg.Focus.ViolationTracking {
+	if cfg.ConfigVersion != 3 || !cfg.Focus.Domains || cfg.Focus.Programs || !cfg.Focus.Sudoers || !cfg.Focus.ViolationTracking {
 		t.Fatalf("unexpected migrated focus config: %+v (version %d)", cfg.Focus, cfg.ConfigVersion)
 	}
 	if !cfg.Mindful.Enabled || cfg.Mindful.Lines != 2 {
 		t.Fatalf("unexpected migrated mindful config: %+v", cfg.Mindful)
 	}
+}
+
+func TestMigrateV2ToV3(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "conf.d"), 0o755))
+	personal := "- name: \"reddit.com\"\n  unblockable: true\n- name: \"hn.com\"\n  block_windows:\n    - start: \"09:00\"\n      end: \"17:00\"\n      days: [\"Mon\"]\n"
+	must(t, os.WriteFile(filepath.Join(dir, "conf.d/personal-domains.yaml"), []byte(personal), 0o644))
+	raw := `config_version: 2
+user: "alice"
+domains:
+  hosts_path: "/etc/hosts"
+  unblocking:
+    reasons: ["work"]
+    temp_unblock_time: 20
+  list:
+    - name: "inline.com"
+      unblockable: true
+      block_windows:
+        - start: "09:00"
+          end: "17:00"
+          days: ["Mon"]
+    - !include conf.d/personal-domains.yaml
+programs:
+  list:
+    - name: "steam"
+      extendible: true
+      kill_windows:
+        - start: "09:00"
+          end: "17:00"
+          days: ["Mon"]
+    - name: "discord"
+      allow_windows:
+        - start: "18:00"
+          end: "22:00"
+          days: ["Mon"]
+sudoers:
+  allowed_sudoers_line: "alice ALL=(ALL) ALL"
+  blocked_sudoers_line: "alice ALL=(ALL) NOPASSWD: /usr/bin/true"
+  allow_windows:
+    - start: "09:00"
+      end: "17:00"
+      days: ["Mon"]
+`
+	p := filepath.Join(dir, "conf.yaml")
+	must(t, os.WriteFile(p, []byte(raw), 0o644))
+	d, err := Load(p)
+	must(t, err)
+	from, err := d.Migrate()
+	must(t, err)
+	if from != 2 {
+		t.Fatalf("from = %d, want 2", from)
+	}
+	ch, err := d.Changes()
+	must(t, err)
+	if len(ch) != 2 {
+		t.Fatalf("expected main + personal file changes, got %d", len(ch))
+	}
+	for _, c := range ch {
+		out := string(c.New)
+		for _, gone := range []string{"unblocking:", "unblockable:", "block_windows:", "kill_windows:", "allow_windows:", "extendible:"} {
+			if strings.Contains(out, gone) {
+				t.Errorf("%s still contains %q:\n%s", c.File.Path, gone, out)
+			}
+		}
+	}
+	if !strings.HasPrefix(string(ch[0].New), "config_version: 3\n") {
+		t.Errorf("missing config_version: 3:\n%s", ch[0].New)
+	}
+	must(t, d.Validate())
+}
+
+func TestMigrateV2ToV3_FlowStyleAndComments(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "conf.d"), 0o755))
+	personal := `# personal header
+- {name: "flow.com", unblockable: true, log_blocking: true}
+- name: "commented.com" # keep host comment
+  unblockable: true # drop this
+  block_windows: # drop window
+    - start: "09:00"
+      end: "17:00"
+      days: ["Mon"]
+  log_blocking: true # keep log
+`
+	must(t, os.WriteFile(filepath.Join(dir, "conf.d/personal-domains.yaml"), []byte(personal), 0o644))
+	raw := `config_version: 2
+user: "alice"
+domains:
+  # keep domain comment
+  hosts_path: "/etc/hosts"
+  # drop unblocking comment
+  unblocking:
+    reasons: ["work"]
+    temp_unblock_time: 20
+  list:
+    - !include conf.d/personal-domains.yaml
+programs:
+  list:
+    - {name: "steam", extendible: true, kill_windows: [{start: "09:00", end: "17:00", days: ["Mon"]}]}
+sudoers:
+  # keep sudo comment
+  allowed_sudoers_line: "alice ALL=(ALL) ALL"
+  # drop window comment
+  allow_windows:
+    - start: "09:00"
+      end: "17:00"
+      days: ["Mon"]
+  blocked_sudoers_line: "alice ALL=(ALL) NOPASSWD: /usr/bin/true"
+`
+	p := filepath.Join(dir, "conf.yaml")
+	must(t, os.WriteFile(p, []byte(raw), 0o644))
+	d, err := Load(p)
+	must(t, err)
+	if _, err := d.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := d.Changes()
+	must(t, err)
+	if len(ch) != 2 {
+		t.Fatalf("expected main + personal file changes, got %d", len(ch))
+	}
+	mainOut := string(ch[0].New)
+	persOut := string(ch[1].New)
+	for _, gone := range []string{"unblocking:", "unblockable:", "block_windows:", "kill_windows:", "allow_windows:", "extendible:"} {
+		if strings.Contains(mainOut, gone) || strings.Contains(persOut, gone) {
+			t.Errorf("still contains %q:\nmain:\n%s\npersonal:\n%s", gone, mainOut, persOut)
+		}
+	}
+	for _, want := range []string{"# keep domain comment", "# keep sudo comment", `{name: "steam"}`} {
+		if !strings.Contains(mainOut, want) {
+			t.Errorf("main missing %q:\n%s", want, mainOut)
+		}
+	}
+	for _, want := range []string{"# personal header", `{name: "flow.com", log_blocking: true}`, "# keep host comment", "# keep log"} {
+		if !strings.Contains(persOut, want) {
+			t.Errorf("personal missing %q:\n%s", want, persOut)
+		}
+	}
+	must(t, d.Validate())
 }

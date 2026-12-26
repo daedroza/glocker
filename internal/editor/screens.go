@@ -2,11 +2,9 @@ package editor
 
 import (
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -16,34 +14,6 @@ import (
 )
 
 // ── formatting ───────────────────────────────────────────────────────────────
-
-func fmtDays(days []string) string {
-	switch strings.Join(days, ",") {
-	case "Mon,Tue,Wed,Thu,Fri":
-		return "Weekdays"
-	case "Sat,Sun":
-		return "Weekends"
-	case "Mon,Tue,Wed,Thu,Fri,Sat,Sun":
-		return "Every day"
-	}
-	return strings.Join(days, " ")
-}
-
-func fmtWindow(w config.TimeWindow) string {
-	s := fmt.Sprintf("%s %s–%s", fmtDays(w.Days), w.Start, w.End)
-	if w.End < w.Start {
-		s += " (overnight)"
-	}
-	return s
-}
-
-func fmtWindows(ws []config.TimeWindow) string {
-	parts := make([]string, len(ws))
-	for i, w := range ws {
-		parts[i] = fmtWindow(w)
-	}
-	return strings.Join(parts, ", ")
-}
 
 func onOff(b bool) string {
 	if b {
@@ -96,16 +66,6 @@ func (a *app) textForm(title, initial, help string, validate func(string) error,
 		huh.NewInput().Title(title).Value(&v).Validate(validate)))
 }
 
-// scheduleRow is one row summarising a schedule; enter opens the grid.
-func (a *app) scheduleRow(label, value, help string, open func() *scheduleScreen) row {
-	return row{label: label, value: value, help: help, keys: "enter edit schedule", nav: true, act: func(k string) tea.Cmd {
-		if k == "enter" {
-			return a.push(open())
-		}
-		return nil
-	}}
-}
-
 func flagRow(label, help string, m *yaml.Node, key string) row {
 	return row{label: label, value: yesNo(getBool(m, key)), help: help, keys: "space toggle", act: func(k string) tea.Cmd {
 		if isToggle(k) {
@@ -130,19 +90,13 @@ func (a *app) nameRow(m *yaml.Node, title, help string, validate func(string) er
 	}}
 }
 
-func self(m *yaml.Node) func() *yaml.Node { return func() *yaml.Node { return m } }
-
 // ── domains ──────────────────────────────────────────────────────────────────
 
 func domainSummary(m *yaml.Node) string {
-	s := "always"
-	if ws := windows(m, "block_windows"); len(ws) > 0 {
-		s = fmtWindows(ws)
+	if getBool(m, "log_blocking") {
+		return "focus · logged"
 	}
-	if getBool(m, "unblockable") {
-		s += " · unblockable"
-	}
-	return s
+	return "focus"
 }
 
 func (a *app) domainRows() []row {
@@ -177,7 +131,7 @@ func (a *app) domainRows() []row {
 			box = "[x]"
 		}
 		rows = append(rows, row{label: box + " " + p.Name, value: commas(p.Count) + " domains",
-			help: "Generated list in " + p.Rel + ", blocked 24/7.", keys: "space toggle",
+			help: "Generated list in " + p.Rel + ", blocked during focus.", keys: "space toggle",
 			act: func(k string) tea.Cmd {
 				if isToggle(k) {
 					a.doc.TogglePack(p)
@@ -191,60 +145,21 @@ func (a *app) domainRows() []row {
 func (a *app) domainDetail(e DomainEntry) *listScreen {
 	return &listScreen{title: "Domain", build: func() []row {
 		n := e.Node
-		ws := windows(n, "block_windows")
-		blocked := "always"
-		if len(ws) > 0 {
-			blocked = fmtWindows(ws)
-		}
 		return []row{
 			a.nameRow(n, "Domain", "In "+filepath.Base(e.File.Path)+".", config.ValidateDomainName),
-			flagRow("Unblockable", "Allow temporary passes with `glocker -unblock`.", n, "unblockable"),
 			flagRow("Log blocking", "Log every blocked visit to this domain.", n, "log_blocking"),
-			a.scheduleRow("Blocked", blocked, "When this domain is blocked.", func() *scheduleScreen {
-				w := weekFromWindows(ws)
-				if len(ws) == 0 {
-					w = weekOf(func(time.Time) bool { return true })
-				}
-				return newSchedule(getStr(n, "name")+" · blocked", "blocked", "open", w, func(w week) string {
-					switch {
-					case w.empty():
-						return "Nothing is blocked. Delete the domain instead."
-					case w.full():
-						mapDel(n, "block_windows")
-					default:
-						setWindows(n, "block_windows", w.windows())
-					}
-					return ""
-				})
-			}),
 		}
 	}}
 }
 
 // ── programs ─────────────────────────────────────────────────────────────────
 
-func programSummary(m *yaml.Node) string {
-	var s string
-	switch kw, aw := windows(m, "kill_windows"), windows(m, "allow_windows"); {
-	case len(kw) > 0:
-		s = "killed " + fmtWindows(kw)
-	case len(aw) > 0:
-		s = "allowed " + fmtWindows(aw)
-	default:
-		s = "killed always"
-	}
-	if getBool(m, "extendible") {
-		s += " · extendible"
-	}
-	return s
-}
-
 func (a *app) programRows() []row {
 	rows := []row{header("Programs")}
 	list := path(a.doc.cfg(), "programs", "list")
 	if list != nil {
 		for _, n := range list.Content {
-			rows = append(rows, row{label: getStr(n, "name"), value: programSummary(n), keys: "enter open · d delete", nav: true,
+			rows = append(rows, row{label: getStr(n, "name"), value: "killed in focus", keys: "enter open · d delete", nav: true,
 				act: func(k string) tea.Cmd {
 					switch {
 					case k == "enter":
@@ -273,33 +188,10 @@ func (a *app) programRows() []row {
 	}})
 }
 
-// programDetail shows when the program is killed as one schedule. The config
-// can say this with kill_windows or allow_windows; the grid shows the result
-// and saves as kill_windows.
 func (a *app) programDetail(n *yaml.Node) *listScreen {
 	return &listScreen{title: "Program", build: func() []row {
-		killed := programKilled(windows(n, "kill_windows"), windows(n, "allow_windows"))
-		value := "always"
-		if !killed.full() {
-			value = fmtWindows(killed.windows())
-		}
 		return []row{
 			a.nameRow(n, "Program", "Process name.", config.ValidateProgramName),
-			flagRow("Extendible", "Allow a one-hour `glocker -extend`, once per 24h.", n, "extendible"),
-			a.scheduleRow("Killed", value, "When this program is killed on sight.", func() *scheduleScreen {
-				return newSchedule(getStr(n, "name")+" · killed", "killed", "allowed", killed, func(w week) string {
-					switch {
-					case w.empty():
-						return "Never killed. Delete the program instead."
-					case w.full():
-						mapDel(n, "kill_windows")
-					default:
-						setWindows(n, "kill_windows", w.windows())
-					}
-					mapDel(n, "allow_windows")
-					return ""
-				})
-			}),
 		}
 	}}
 }

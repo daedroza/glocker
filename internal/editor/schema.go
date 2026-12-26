@@ -24,7 +24,6 @@ const (
 	kStr                 // free text
 	kSecret              // free text, masked
 	kList                // list of strings
-	kWindows             // list of time windows
 	kEnum                // one of opts
 	kTri                 // unset / true / false
 	kHeader              // a sub-heading, no key
@@ -81,12 +80,6 @@ func sections() []*section {
 			{key: "blocked_access_command", label: "On blocked visit", kind: kStr, zero: "nothing",
 				help: "Command run when a blocked site is visited."},
 			{key: "hosts_path", label: "Hosts file", kind: kStr, help: "Leave as /etc/hosts unless you know why not."},
-		}},
-		{title: "Unblocking", help: "Temporary passes with `glocker -unblock domain:reason`, for domains marked unblockable.", path: []string{"domains", "unblocking"}, fields: []field{
-			{key: "reasons", label: "Reasons", kind: kList, help: "An unblock must give one of these reasons."},
-			{key: "temp_unblock_time", label: "Pass length", kind: kInt, unit: " min", help: "How long an unblocked domain stays open."},
-			{key: "max_per_day", label: "Passes per day", kind: kInt, zero: "unlimited", help: "Cap on unblocks per calendar day. 0 is unlimited."},
-			{key: "log_file", label: "Log file", kind: kStr},
 		}},
 		{title: "Programs", help: "Programs killed by process name while focus is active.", path: []string{"programs"}, fields: []field{
 			{key: "check_interval_seconds", label: "Check every", kind: kInt, unit: " s", help: "How often running processes are checked."},
@@ -284,14 +277,6 @@ func (a *app) fieldRows(s *section, f field) []row {
 			}
 			return a.push(a.listEditor(f, get, mk, leaf))
 		}
-	case kWindows:
-		ws := windows(m, leaf)
-		r = a.scheduleRow(f.label, orZero(fmtWindows(ws), f.zero), f.help, func() *scheduleScreen {
-			return newSchedule(f.label, f.opts[0], f.opts[1], weekFromWindows(ws), func(w week) string {
-				setWindows(mk(), leaf, w.windows())
-				return ""
-			})
-		})
 	}
 	return []row{r}
 }

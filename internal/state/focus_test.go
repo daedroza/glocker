@@ -16,8 +16,8 @@ func setupFocusTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		FocusStatePath = orig
 		_ = ClearFocus()
+		FocusStatePath = orig
 	})
 }
 

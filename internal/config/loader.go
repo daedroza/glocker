@@ -68,11 +68,11 @@ func ParseConfig(data []byte, baseDir string) (*Config, error) {
 // where they now live, so a stale config gets a pointed migration error instead
 // of silently losing settings.
 var retiredTopLevelKeys = map[string]string{
-	"enable_hosts":              "domains.enabled",
+	"enable_hosts":              "focus.domains",
 	"hosts_path":                "domains.hosts_path",
 	"kill_on_block":             "domains.kill_on_block",
-	"unblocking":                "domains.unblocking",
-	"enable_forbidden_programs": "removed — use programs.enabled",
+	"unblocking":                "removed — focus mode uses pause instead of temp unblocks",
+	"enable_forbidden_programs": "focus.programs",
 	"forbidden_programs":        "programs (its `programs:` list is now `list:`)",
 	"web_tracking":              "domains.blocked_access_command",
 	"content_monitoring":        "content.monitoring",

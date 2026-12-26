@@ -15,8 +15,8 @@ func TestIsSudoersAllowed_FollowsFocusState(t *testing.T) {
 	orig := state.FocusStatePath
 	state.FocusStatePath = filepath.Join(t.TempDir(), "focus.json")
 	t.Cleanup(func() {
-		state.FocusStatePath = orig
 		_ = state.ClearFocus()
+		state.FocusStatePath = orig
 	})
 
 	cfg := &config.Config{Focus: config.FocusConfig{Sudoers: true}}

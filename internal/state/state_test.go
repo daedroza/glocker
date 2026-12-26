@@ -47,48 +47,6 @@ func TestEmailRateLimiting(t *testing.T) {
 	}
 }
 
-func TestTempUnblocks(t *testing.T) {
-	// Clear any existing unblocks
-	SetTempUnblocks([]TempUnblock{})
-
-	// Add a temp unblock
-	domain := "example.com"
-	expiresAt := time.Now().Add(30 * time.Minute)
-	AddTempUnblock(domain, expiresAt)
-
-	// Get temp unblocks
-	unblocks := GetTempUnblocks()
-	if len(unblocks) != 1 {
-		t.Fatalf("Expected 1 temp unblock, got %d", len(unblocks))
-	}
-	if unblocks[0].Domain != domain {
-		t.Errorf("Expected domain %q, got %q", domain, unblocks[0].Domain)
-	}
-	if !unblocks[0].ExpiresAt.Equal(expiresAt) {
-		t.Errorf("Expected expiry %v, got %v", expiresAt, unblocks[0].ExpiresAt)
-	}
-
-	// Add another
-	AddTempUnblock("another.com", time.Now().Add(1*time.Hour))
-	unblocks = GetTempUnblocks()
-	if len(unblocks) != 2 {
-		t.Errorf("Expected 2 temp unblocks, got %d", len(unblocks))
-	}
-
-	// Replace all
-	newUnblocks := []TempUnblock{
-		{Domain: "new.com", ExpiresAt: time.Now().Add(15 * time.Minute)},
-	}
-	SetTempUnblocks(newUnblocks)
-	unblocks = GetTempUnblocks()
-	if len(unblocks) != 1 {
-		t.Errorf("Expected 1 temp unblock after replacement, got %d", len(unblocks))
-	}
-	if unblocks[0].Domain != "new.com" {
-		t.Errorf("Expected domain 'new.com', got %q", unblocks[0].Domain)
-	}
-}
-
 func TestSSEClients(t *testing.T) {
 	// Create a test channel
 	ch1 := make(chan string, 1)

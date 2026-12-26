@@ -1,5 +1,5 @@
 // Package editor is the terminal config editor behind `glocker -edit`: a
-// sidebar of every config stanza, typed fields, weekly schedule grids, and a
+// sidebar of every config stanza, typed fields, and a
 // validate → diff → confirm save that keeps the file's comments and layout.
 package editor
 

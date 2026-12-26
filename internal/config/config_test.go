@@ -72,68 +72,13 @@ func TestValidateConfig_EmptyDomainName(t *testing.T) {
 	}
 }
 
-func TestValidateConfig_InvalidTimeFormat(t *testing.T) {
-	cfg := &Config{
-		Domains: DomainsConfig{List: []Domain{
-			{
-				Name: "example.com",
-				BlockWindows: []TimeWindow{
-					{
-						Start: "25:00", // Invalid hour
-						End:   "17:00",
-						Days:  []string{"Mon"},
-					},
-				},
-			},
-		}},
-	}
-
-	err := ValidateConfig(cfg)
-	if err == nil {
-		t.Fatal("Expected validation error for invalid time format")
-	}
-}
-
-func TestValidateConfig_EmptyDays(t *testing.T) {
-	cfg := &Config{
-		Domains: DomainsConfig{List: []Domain{
-			{
-				Name: "example.com",
-				BlockWindows: []TimeWindow{
-					{
-						Start: "09:00",
-						End:   "17:00",
-						Days:  []string{}, // Invalid: no days specified
-					},
-				},
-			},
-		}},
-	}
-
-	err := ValidateConfig(cfg)
-	if err == nil {
-		t.Fatal("Expected validation error for empty days")
-	}
-}
-
 func TestValidateConfig_ValidConfig(t *testing.T) {
 	cfg := &Config{
 		Domains: DomainsConfig{
 			HostsPath: "/etc/hosts",
 			List: []Domain{
-				{
-					Name: "example.com", // No time windows = always blocked by default
-				},
-				{
-					Name: "reddit.com",
-					BlockWindows: []TimeWindow{
-						{
-							Start: "09:00",
-							End:   "17:00",
-							Days:  []string{"Mon", "Tue", "Wed", "Thu", "Fri"},
-						},
-					},
-				},
+				{Name: "example.com"},
+				{Name: "reddit.com"},
 			},
 		},
 	}
@@ -172,31 +117,6 @@ func TestValidateConfig_ForbiddenPrograms(t *testing.T) {
 	}
 	if err != ErrEmptyProgramName {
 		t.Errorf("Expected ErrEmptyProgramName, got: %v", err)
-	}
-}
-
-func TestIsValidTime(t *testing.T) {
-	tests := []struct {
-		time  string
-		valid bool
-	}{
-		{"09:00", true},
-		{"23:59", true},
-		{"00:00", true},
-		{"9:00", true},   // Also valid (Go's time.Parse accepts this)
-		{"25:00", false}, // Invalid hour
-		{"12:60", false}, // Invalid minute
-		{"abc", false},   // Not a time
-		{"", false},      // Empty string
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.time, func(t *testing.T) {
-			result := isValidTime(tt.time)
-			if result != tt.valid {
-				t.Errorf("isValidTime(%q) = %v, want %v", tt.time, result, tt.valid)
-			}
-		})
 	}
 }
 

@@ -5,37 +5,15 @@
 # committed. `glocker -init` copies it to conf.d/personal-domains.yaml, pulled into
 # conf.yaml via `- !include conf.d/personal-domains.yaml`.
 #
-# Each entry is one domain. Forms:
-#   - name: "x.com"                     # always blocked, permanent
-#   - name: "x.com"                     # always blocked, but you can grant a
-#     unblockable: true                 #   timed pass with `glocker -unblock`
-#   - name: "x.com"                     # blocked only during these windows
-#     block_windows:
-#       - start: "09:00"
-#         end: "17:00"
-#         days: ["Mon", "Tue", "Wed", "Thu", "Fri"]
+# Every listed domain is blocked while a focus session is active (when
+# focus.domains is enabled). To visit one temporarily, pause focus with
+# `glocker -pause <duration>`.
 
-# Social media — always blocked, but unblockable when you genuinely need them.
 - name: "reddit.com"
-  unblockable: true
 - name: "twitter.com"
-  unblockable: true
 - name: "x.com"
-  unblockable: true
 - name: "instagram.com"
-  unblockable: true
 - name: "facebook.com"
-  unblockable: true
 - name: "tiktok.com"
-  unblockable: true
-
-# YouTube — unblockable, so you can still pull up a tutorial when you need one.
 - name: "youtube.com"
-  unblockable: true
-
-# Hacker News — blocked during work hours only, open evenings and weekends.
 - name: "news.ycombinator.com"
-  block_windows:
-    - start: "09:00"
-      end: "17:00"
-      days: ["Mon", "Tue", "Wed", "Thu", "Fri"]

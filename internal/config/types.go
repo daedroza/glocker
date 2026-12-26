@@ -44,29 +44,16 @@ const (
 	EmailCooldownMinutes       = 15                          // Minimum time between emails for the same event type
 )
 
-// TimeWindow represents a time-based blocking window with specific days.
-type TimeWindow struct {
-	Start string   `yaml:"start"` // HH:MM format
-	End   string   `yaml:"end"`   // HH:MM format
-	Days  []string `yaml:"days"`  // Mon, Tue, Wed, Thu, Fri, Sat, Sun
-}
-
-// Domain represents a domain to be blocked with its blocking rules.
-// BlockWindows names the semantic explicitly: the domain is BLOCKED during
-// these windows (and accessible outside them). An empty list means always
-// blocked.
+// Domain represents a domain to be blocked during active focus sessions.
 type Domain struct {
-	Name         string       `yaml:"name"`
-	BlockWindows []TimeWindow `yaml:"block_windows,omitempty"`
-	LogBlocking  bool         `yaml:"log_blocking,omitempty"`
-	Unblockable  bool         `yaml:"unblockable,omitempty"` // Set to true to allow temporary unblocking (default: false = permanent)
+	Name        string `yaml:"name"`
+	LogBlocking bool   `yaml:"log_blocking,omitempty"`
 }
 
 // SudoersConfig controls sudo access restrictions.
 type SudoersConfig struct {
-	AllowedSudoersLine string       `yaml:"allowed_sudoers_line"`
-	BlockedSudoersLine string       `yaml:"blocked_sudoers_line"`
-	AllowWindows       []TimeWindow `yaml:"allow_windows,omitempty"` // legacy, kept for v1 config compatibility
+	AllowedSudoersLine string `yaml:"allowed_sudoers_line"`
+	BlockedSudoersLine string `yaml:"blocked_sudoers_line"`
 }
 
 // MailConfig configures outbound transactional email (Mailgun-backed) — used by
@@ -84,16 +71,15 @@ type MailConfig struct {
 
 // DomainsConfig groups everything about domain blocking: the hosts file, the
 // browsers to close on a block, the nudge run when a blocked domain is loaded,
-// the temporary-unblock rules, and the block list itself. Participation in a
-// focus session is controlled by FocusConfig.Domains.
+// and the block list itself. Participation in a focus session is controlled by
+// FocusConfig.Domains.
 type DomainsConfig struct {
 	HostsPath   string   `yaml:"hosts_path"`
 	KillOnBlock []string `yaml:"kill_on_block,omitempty"` // browsers killed on `glocker -block` to flush their DNS cache
 	// BlockedAccessCommand runs when you actually load a blocked domain (an
 	// audible/visual nudge). Empty = none. Was the old top-level web_tracking.command.
-	BlockedAccessCommand string           `yaml:"blocked_access_command"`
-	Unblocking           UnblockingConfig `yaml:"unblocking"`
-	List                 []Domain         `yaml:"list"`
+	BlockedAccessCommand string   `yaml:"blocked_access_command"`
+	List                 []Domain `yaml:"list"`
 }
 
 // ContentConfig groups browser-extension content monitoring: logging the
@@ -116,7 +102,7 @@ type PanicConfig struct {
 // a change an older config can't load as-is (a rename, removal or change of
 // meaning), and add the matching step to internal/editor/migrate.go. New keys
 // are optional with a default and don't bump it.
-const CurrentConfigVersion = 2
+const CurrentConfigVersion = 3
 
 // LogDir holds all of glocker's runtime log files (mutable state → /var).
 const LogDir = "/var/log/glocker"
@@ -186,17 +172,6 @@ type ViolationTrackingConfig struct {
 	Command           string `yaml:"command"`
 	LockDuration      string `yaml:"lock_duration"` // Duration for screen lock (e.g., "1m", "5m")
 	Background        string `yaml:"background"`    // Path to PNG/JPG background image (X11 backend only)
-}
-
-// UnblockingConfig controls temporary unblocking behavior.
-type UnblockingConfig struct {
-	Reasons         []string `yaml:"reasons"`
-	LogFile         string   `yaml:"log_file"`
-	TempUnblockTime int      `yaml:"temp_unblock_time"` // Minutes
-	// MaxPerDay caps how many domain unblocks are granted per local calendar day.
-	// 0 (the default) means unlimited. Enforcement counts entries recorded in
-	// LogFile today, so LogFile must be set for the cap to survive a daemon restart.
-	MaxPerDay int `yaml:"max_per_day"`
 }
 
 // LifecycleConfig controls install/uninstall logging behavior.
@@ -350,20 +325,9 @@ type HeartbeatConfig struct {
 	TimeoutSeconds  int    `yaml:"timeout_seconds"`  // socket probe timeout (0 → DefaultHeartbeatTimeoutSeconds; see Timeout)
 }
 
-// ForbiddenProgram represents a program to be killed during blocking periods.
-// KillWindows lists times when the program is KILLED; AllowWindows lists
-// times when it is permitted. Precedence at evaluation time:
-//   - In any KillWindow → killed.
-//   - Else AllowWindows non-empty → killed iff not in any AllowWindow.
-//   - Else both empty → always killed (legacy default).
-//   - Else (only KillWindows, no match) → allowed.
+// ForbiddenProgram represents a program killed during active focus sessions.
 type ForbiddenProgram struct {
-	Name         string       `yaml:"name"`
-	KillWindows  []TimeWindow `yaml:"kill_windows"`
-	AllowWindows []TimeWindow `yaml:"allow_windows"`
-	// Extendible permits a one-hour runtime grant via `glocker -extend`,
-	// limited to one grant per rolling 24 hours per program.
-	Extendible bool `yaml:"extendible,omitempty"`
+	Name string `yaml:"name"`
 }
 
 // ProgramsConfig controls forbidden-program killing.

@@ -64,7 +64,7 @@ cat <<'EOF'
 
 Done. glocker is installed and running — run `glocker` to see what's blocked.
 
-To review or change your sites, schedules and sudo window (inside your sudo window):
+To review or change your sites, forbidden programs and focus settings (while focus is paused or idle):
 
   sudo glocker -edit
 

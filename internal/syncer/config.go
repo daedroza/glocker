@@ -27,8 +27,6 @@ import (
 // (internal/stats/assets/app.js) — keep the two in step. It deliberately omits
 // the full domain lists (huge, low signal) and any host/identity metadata.
 
-const maxTimeBasedDomains = 50 // cap the spelled-out time-based domains in the blob
-
 type cfgSnapshot struct {
 	Services       cfgServices       `json:"services"`
 	Keywords       cfgKeywords       `json:"keywords"`
@@ -67,42 +65,20 @@ type cfgKeywords struct {
 	WhitelistCount int      `json:"whitelistCount"`
 }
 
-type cfgWindow struct {
-	Start string   `json:"start"`
-	End   string   `json:"end"`
-	Days  []string `json:"days"`
-}
-
-type cfgProgram struct {
-	Name       string      `json:"name"`
-	Kill       []cfgWindow `json:"kill"`
-	Allow      []cfgWindow `json:"allow"`
-	Extendible bool        `json:"extendible"`
-}
-
 type cfgPrograms struct {
-	AlwaysKilled []string     `json:"alwaysKilled"`
-	Windowed     []cfgProgram `json:"windowed"`
-}
-
-type cfgDomain struct {
-	Name  string      `json:"name"`
-	Block []cfgWindow `json:"block"`
+	AlwaysKilled []string `json:"alwaysKilled"`
 }
 
 type cfgDomains struct {
-	Blocked       int         `json:"blocked"`
-	AlwaysBlocked int         `json:"alwaysBlocked"`
-	TimeBased     []cfgDomain `json:"timeBased"`
+	Blocked       int `json:"blocked"`
+	AlwaysBlocked int `json:"alwaysBlocked"`
 }
 
 type cfgGuardrails struct {
-	SudoAllow          []cfgWindow `json:"sudoAllow"`
-	UnblockMaxPerDay   int         `json:"unblockMaxPerDay"`
-	ViolationMax       int         `json:"violationMax"`
-	ViolationWindowMin int         `json:"violationWindowMin"`
-	PanicDurationMin   int         `json:"panicDurationMin"`
-	CheckIntervalSec   int         `json:"checkIntervalSec"`
+	ViolationMax       int `json:"violationMax"`
+	ViolationWindowMin int `json:"violationWindowMin"`
+	PanicDurationMin   int `json:"panicDurationMin"`
+	CheckIntervalSec   int `json:"checkIntervalSec"`
 }
 
 // configUpload is the POST body /api/config expects. Config is the opaque blob
@@ -151,64 +127,28 @@ func accountabilityFromConfig(cfg *config.Config) *accountabilityUpload {
 
 // buildConfigSnapshot derives the curated subset from the loaded config. It reads
 // config.yaml's own view (not runtime enforcement state), so it reflects what the
-// user configured, and never includes the full ~60MB domain list — only counts
-// plus the handful of time-based domains.
+// user configured, and never includes the full ~60MB domain list — only counts.
 func buildConfigSnapshot(cfg *config.Config) cfgSnapshot {
-	toWindows := func(ws []config.TimeWindow) []cfgWindow {
-		out := make([]cfgWindow, 0, len(ws))
-		for _, w := range ws {
-			out = append(out, cfgWindow{Start: w.Start, End: w.End, Days: w.Days})
-		}
-		return out
-	}
-
-	// Domains: total & always-blocked counts, with the (few) time-based ones spelled out.
 	blocked := len(cfg.Domains.List)
-	timeBasedCount := 0
-	var timeBased []cfgDomain
-	for _, d := range cfg.Domains.List {
-		if len(d.BlockWindows) == 0 {
-			continue
-		}
-		timeBasedCount++
-		if len(timeBased) < maxTimeBasedDomains {
-			timeBased = append(timeBased, cfgDomain{Name: d.Name, Block: toWindows(d.BlockWindows)})
-		}
-	}
-	always := blocked - timeBasedCount
-	if always < 0 {
-		always = 0
-	}
 
-	// Forbidden programs, bucketed the same way as `glocker -info`.
 	var alwaysKilled []string
-	var windowed []cfgProgram
 	state.ProgramsMu.RLock()
 	for _, p := range cfg.Programs.List {
-		if len(p.KillWindows) == 0 && len(p.AllowWindows) == 0 {
-			alwaysKilled = append(alwaysKilled, p.Name)
-		} else {
-			windowed = append(windowed, cfgProgram{
-				Name:       p.Name,
-				Kill:       toWindows(p.KillWindows),
-				Allow:      toWindows(p.AllowWindows),
-				Extendible: p.Extendible,
-			})
-		}
+		alwaysKilled = append(alwaysKilled, p.Name)
 	}
 	state.ProgramsMu.RUnlock()
 
 	return cfgSnapshot{
 		Services: cfgServices{
-			Hosts:             cfg.Focus.Domains,
-			ForbiddenPrograms: cfg.Focus.Programs,
-			ContentMonitoring: cfg.Content.Monitoring.Enabled,
-			ViolationTracking: cfg.Focus.ViolationTracking,
-			UsageMonitor:      cfg.UsageMonitor.Enabled,
-			Sudoers:           cfg.Focus.Sudoers,
-			Panic:             cfg.Panic.Enabled,
-			Sync:              cfg.Sync.Enabled,
-			SyncEncrypted:     cfg.Sync.Encryption(),
+			Hosts:                cfg.Focus.Domains,
+			ForbiddenPrograms:    cfg.Focus.Programs,
+			ContentMonitoring:    cfg.Content.Monitoring.Enabled,
+			ViolationTracking:    cfg.Focus.ViolationTracking,
+			UsageMonitor:         cfg.UsageMonitor.Enabled,
+			Sudoers:              cfg.Focus.Sudoers,
+			Panic:                cfg.Panic.Enabled,
+			Sync:                 cfg.Sync.Enabled,
+			SyncEncrypted:        cfg.Sync.Encryption(),
 			UsageIntervalSeconds: int(cfg.UsageMonitor.Interval() / time.Second),
 		},
 		Keywords: cfgKeywords{
@@ -216,11 +156,9 @@ func buildConfigSnapshot(cfg *config.Config) cfgSnapshot {
 			Content:        cfg.Content.Keywords.ContentKeywords,
 			WhitelistCount: len(cfg.Content.Keywords.Whitelist),
 		},
-		Programs: cfgPrograms{AlwaysKilled: alwaysKilled, Windowed: windowed},
-		Domains:  cfgDomains{Blocked: blocked, AlwaysBlocked: always, TimeBased: timeBased},
+		Programs: cfgPrograms{AlwaysKilled: alwaysKilled},
+		Domains:  cfgDomains{Blocked: blocked, AlwaysBlocked: blocked},
 		Guardrails: cfgGuardrails{
-			SudoAllow:          toWindows(cfg.Sudoers.AllowWindows),
-			UnblockMaxPerDay:   cfg.Domains.Unblocking.MaxPerDay,
 			ViolationMax:       cfg.ViolationTracking.MaxViolations,
 			ViolationWindowMin: cfg.ViolationTracking.TimeWindowMinutes,
 			PanicDurationMin:   cfg.Panic.Duration,

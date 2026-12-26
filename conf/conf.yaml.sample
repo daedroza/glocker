@@ -12,8 +12,8 @@
 #
 # The installed file lives at /etc/glocker/config.yaml and is read by the glocker
 # agent. (The glockpeek dashboard reads its own file — see the note just below.)
-# To change it after install, run `sudo glocker -edit` inside your sudo window
-# (without sudo it opens read-only), or edit it by hand and restart:
+# To change it after install, run `sudo glocker -edit` while focus is paused or
+# idle (without sudo it opens read-only), or edit it by hand and restart:
 #   sudoedit /etc/glocker/config.yaml    # or /etc/glocker/conf.d/personal-domains.yaml
 #   sudo systemctl restart glocker
 # ============================================================================
@@ -25,7 +25,7 @@
 # may not need one at all (glockpeek defaults to local mode + sqlite).
 
 # Config format version. glocker -install converts older configs; leave it alone.
-config_version: 2
+config_version: 3
 
 # ── General ───────────────────────────────────────────────────────────────────
 # Log verbosity: debug | info | warn | error
@@ -48,14 +48,14 @@ focus:
 
 # ── Blocking: domains ─────────────────────────────────────────────────────────
 # Everything about domain blocking: the hosts file, the browsers to
-# close on a block, the nudge when you hit a blocked site, temporary-unblock
-# rules, and the block list itself. Turned on by focus.domains.
+# close on a block, the nudge when you hit a blocked site, and the block list
+# itself. Turned on by focus.domains while focus is active.
 domains:
   hosts_path: "/etc/hosts"      # leave as-is unless you know why not
 
   # Browsers killed on every `glocker -block`, so their internal DNS cache is
   # dropped and the new block takes effect at once. Case-insensitive substring
-  # match on the process name; ignores time windows; not counted as a violation.
+  # match on the process name; not counted as a violation.
   kill_on_block:
     - firefox
     - chromium
@@ -72,13 +72,6 @@ domains:
   # (dynamic detail like the blocked host needs a wrapper script — env vars aren't
   # expanded without a shell.)
   blocked_access_command: ""
-
-  # Temporary unblocking: `glocker -unblock "domain:reason"`.
-  unblocking:
-    reasons: ["work", "research", "emergency"]  # a valid reason is required on -unblock
-    log_file: "/var/log/glocker/unblocks.log"
-    temp_unblock_time: 20                        # minutes a domain stays unblocked
-    max_per_day: 0                               # cap on unblocks per calendar day (0 = unlimited)
 
   # The block list. Generated blocklists live in conf.d/ (kept out of this file
   # for size) — populate them with `make full-install` or
@@ -98,24 +91,12 @@ domains:
     - !include conf.d/domains-shadowwhisperer.yaml
 
 # ── Blocking: programs ────────────────────────────────────────────────────────
-# Programs killed on sight during their windows (matched on process name). Use
-# kill_windows (killed DURING the window) or allow_windows (killed OUTSIDE it);
-# no windows means killed 24/7. Mark a program `extendible: true` to allow a
-# one-hour `glocker -extend "<name>:reason"`, capped to once per rolling 24h.
+# Programs killed on sight while focus is active (matched on process name).
+# To use one temporarily, pause focus with `glocker -pause <duration>`.
 programs:
   check_interval_seconds: 5
   list:
-    # No windows → killed 24/7. A game platform is a common always-off pick.
     - name: "steam"
-
-    # Killed during work hours, but grant a one-hour pass on demand with
-    # `glocker -extend "hexchat:quick question"` (capped to once per 24h).
-    - name: "hexchat"
-      extendible: true
-      kill_windows:
-        - start: "09:00"
-          end: "17:00"
-          days: ["Mon", "Tue", "Wed", "Thu", "Fri"]
 
 # ── Blocking: web content (browser extension) ─────────────────────────────────
 content:
@@ -138,12 +119,12 @@ content:
       # add any sites that should never be scanned or blocked
 
 # ── Blocking: privileges (sudo) ───────────────────────────────────────────────
-# Sudoers control — the REAL enforcement. During allow_windows sudo is permitted;
-# outside them the blocked line applies. Keep the blocked line limited to sudo you
-# genuinely need; do NOT leave yourself able to edit /etc/hosts, /etc/sudoers, or
-# remove glocker.
-# Sudo window. Install takes over your sudo access (Debian, Ubuntu, Fedora,
-# Omarchy and Arch only) so these lines, in /etc/sudoers.d/glocker, are your only sudo path;
+# Sudoers control — the REAL enforcement. While focus is active the blocked line
+# applies; when focus is idle or paused the allowed line applies. Keep the
+# blocked line limited to sudo you genuinely need; do NOT leave yourself able to
+# edit /etc/hosts, /etc/sudoers, or remove glocker.
+# Install takes over your sudo access (Debian, Ubuntu, Fedora, Omarchy and Arch
+# only) so these lines, in /etc/sudoers.d/glocker, are your only sudo path;
 # uninstall gives the original back. Elsewhere sudo is left alone.
 sudoers:
   allowed_sudoers_line: "yourusername ALL=(ALL) ALL"

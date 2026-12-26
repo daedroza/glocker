@@ -47,8 +47,8 @@ glocker -uninstall "reason"
 ### Entry Point
 - **`cmd/glocker/main.go`** - CLI entry point
   - Command-line flag definitions (`-status`, `-info`, `-version`, `-connect`,
-    `-extend`, `-purge`, `-check`, `-install`, `-uninstall`, `-note`, `-daemon`,
-    `-block`, `-block-app`, `-unblock`, `-add-keyword`, `-panic`, `-lock`, `-force`,
+    `-focus`, `-pause`, `-resume`, `-purge`, `-check`, `-install`, `-uninstall`, `-note`, `-daemon`,
+    `-block`, `-block-app`, `-add-keyword`, `-panic`, `-lock`, `-force`,
     `-resync`, `-init`, `-conf`, `-edit`)
   - Flag handlers with socket communication
   - Default behavior: show status or help
@@ -60,7 +60,7 @@ glocker -uninstall "reason"
 ### Configuration (`internal/config/`)
 - **`types.go`** - Configuration structs and constants
   - `Config` struct with all settings
-  - `Domain`, `TimeWindow`, `SudoersConfig`, `ForbiddenProgram`, `LifecycleConfig` structs
+  - `Domain`, `FocusConfig`, `SudoersConfig`, `ForbiddenProgram`, `MindfulConfig`, `LifecycleConfig` structs
 - **`loader.go`** - YAML loading
   - `LoadConfig()` - Loads from `/etc/glocker/config.yaml`
   - `SetupLogging()` - Configures log output
@@ -69,32 +69,29 @@ glocker -uninstall "reason"
   - Note: runtime commands (`-block`, `-block-app`, `-add-keyword`) apply **in memory only**; they do NOT write the config file. The installed `/etc/glocker/config.yaml` (plus its editable includes) is the user's config; see "Config versioning and upgrades" for when `-install` replaces it.
 - **`include.go`** - Include mechanism: `conf/conf.yaml` pulls in blocklist files from `conf/conf.d/*.yaml`
 - **`glockpeek.go`** - Loads glockpeek's separate server config (`GlockpeekConfig`)
-- **`validator.go`** - `ValidateConfig()` - validates time windows and required fields
+- **`validator.go`** - `ValidateConfig()` - validates required fields
 - **`types.go`** also holds `CurrentConfigVersion` (see "Config versioning and upgrades")
 
 ### CLI Commands (`internal/cli/`)
 - **`commands.go`** - Command processors for socket requests
   - `GetStatusResponse()` - Generates formatted runtime status output
   - `GetInfoResponse()` - Formatted configuration info (domains, programs, keywords)
-  - `ProcessUnblockRequest()` - Temporary domain unblocking
   - `ProcessBlockRequest()` - In-memory domain blocking (not persisted)
   - `ProcessBlockAppRequest()` - In-memory forbidden-program add
-  - `ProcessExtendRequest()` - One-hour runtime grant for an extendible program
   - `ProcessPanicRequest()` - Panic mode activation
   - `renderUpcoming()` - the `upcoming · next 15m` section (see `internal/schedule`)
-  - `formatTimeWindows()` - Helper for time window display
 - **`commands_test.go`** - Unit tests for CLI commands
 
 ### Enforcement (`internal/enforcement/`)
 - **`state.go`** - The real enforcement cycle: `InitialEnforcement()` (daemon start),
-  `EnforcementCheck()` (every 60s: change detection on time windows / temp unblocks /
-  sudo state, plus hosts-file checksum check that re-applies on tampering) and
+  `EnforcementCheck()` (every 60s: focus transitions, hosts-file checksum check
+  that re-applies on tampering, sudoers and optional browser-policy sync) and
   `ForceEnforcement()` (after `-block`/`-lock` etc.). Also holds enforcement-local
   runtime state (in-memory `-block` / `-block-app` additions)
 - **`enforcement.go`** - `RunOnce()` — dead code, not called by the daemon
 - **`hosts.go`** - `UpdateHosts()` rewrites the glocker block in `/etc/hosts`
-- **`sudoers.go`** - `UpdateSudoers()` writes the allowed/blocked line to `/etc/sudoers.d/glocker` (only once a takeover is recorded; see `internal/sudoplan`); `IsSudoAllowed()` window check
-- **`domains.go`** - Domain block-window evaluation (`IsDomainBlockedAt`), temp unblocks
+- **`sudoers.go`** - `UpdateSudoers()` writes the allowed/blocked line to `/etc/sudoers.d/glocker` (only once a takeover is recorded; see `internal/sudoplan`); `IsSudoAllowed()` checks focus state
+- **`domains.go`** - `GetDomainsToBlock()` returns all configured domains during active focus; `GetBlockingReason()` returns focus-mode blocking reason
 
 ### IPC / Socket Communication (`internal/ipc/`)
 - **`server.go`** - Unix socket server for daemon communication
@@ -104,11 +101,10 @@ glocker -uninstall "reason"
     - `ping` - Liveness check
     - `status` - Live runtime status query
     - `info` - Configuration info
-    - `unblock` - Temporary unblock
+    - `focus` / `pause` / `resume` / `focus-state` - Focus session lifecycle
     - `block` - Domain block, in memory only
-    - `block-app` - Add program to forbidden-programs list (killed on sight, 24/7)
+    - `block-app` - Add program to forbidden-programs list (killed during active focus)
     - `panic` - Panic mode
-    - `extend` - One-hour grant for an extendible forbidden program
     - `lock` - Force sudoers lock
     - `add-keyword` - Add monitoring keywords
     - `resync` - Rewind the syncer's cursors and backfill (re-push local records to glockpeek, overwriting its copies)
@@ -180,29 +176,22 @@ glocker -uninstall "reason"
 ### State Management (`internal/state/`)
 - **`state.go`** - Thread-safe global state
   - Panic mode state (`panicUntil`)
-  - Temporary unblocks tracking
   - `sync.RWMutex` for concurrency safety
+- **`focus.go`** - Persisted focus session state (`active`, `paused`, `idle`) with shift-on-wake semantics
 
 ### Near-future preview (`internal/schedule/`)
-- **`upcoming.go`** - `Upcoming(cfg, now, horizon)` - which restrictions START
-  inside the next `DefaultHorizon` (15m), used by the `upcoming` section of
-  `-status`. It scans minute by minute and asks each mechanism the same question
-  it answers during enforcement, just with a future timestamp
-  (`enforcement.IsDomainBlockedAt`, `monitoring.ShouldKill`,
-  `enforcement.IsSudoAllowed`), so the preview can't drift from reality.
-  Loosening is **not** reported — when something frees up is what `-info` is for.
-  It looks for RISING edges rather than the first flip of any kind, so a domain
-  that unblocks in 3 minutes and re-blocks in 10 still reports the re-block.
+- **`upcoming.go`** - `Upcoming(cfg, now, horizon)` - reports a paused focus
+  session resuming inside the next `DefaultHorizon` (15m), used by the
+  `upcoming` section of `-status`.
 
 ### Other packages
 - **`internal/editor/`** - the `-edit` terminal UI (bubbletea + huh). Edits the YAML node
   tree (comments, key order and `!include` lines survive) and replays edits onto the
   original text so saves are minimal diffs (`preserve.go`). `schema.go` declares every
-  stanza's fields; schedules are painted on a 7×48 half-hour grid (`week.go`,
-  `schedule.go`) and converted back to windows on save. Saves validate with
+  stanza's fields. Saves validate with
   `config.ParseConfig` + `ValidateConfig`, show a diff, write atomically and restore
-  the file's owner. Non-root opens read-only with a banner computed from the sudo
-  windows (`gate.go`). `cmd/configtui` (`make edit-dev`) runs it on any file without root.
+  the file's owner. Non-root opens read-only; saving as root is refused while
+  focus is active. `cmd/configtui` (`make edit-dev`) runs it on any file without root.
 - **`internal/usage/`** - arbtt-style usage tracker (focused window, titles, idle) for
   X11, Hyprland and GNOME; writes `usage.jsonl`
 - **`internal/connect/`** - `glocker -connect`: fetch the key vault, unwrap the master
@@ -220,10 +209,6 @@ glocker -uninstall "reason"
 - **`internal/mailer/`** - Mailgun sender (glockpeek only)
 
 ### Utilities (`internal/utils/`)
-- **`time.go`** - Time window evaluation
-  - `IsInTimeWindow()` - HH:MM containment, handles overnight wraparound
-  - `InAnyWindow(windows, t)` - the shared day-of-week + wraparound check used by
-    domain, program and sudo window evaluation
 - **`fs.go`** / **`network.go`** - file and network helpers
 
 ### Browser Extension (`extensions/firefox/`)
@@ -266,15 +251,18 @@ glocker -uninstall "reason"
 | Add socket command | `internal/ipc/server.go` | Add case in `HandleConnection()` |
 | Modify installation | `internal/install/install.go` | `InstallGlocker()` |
 | Add web endpoint | `internal/web/handlers.go` | Add handler function |
-| Change time windows | `internal/config/types.go` | `TimeWindow` struct |
+| Change focus toggles | `internal/config/types.go` | `FocusConfig` struct |
 | Add monitoring feature | `internal/monitoring/` | Create new file or extend existing |
 
 ## Common Development Workflows
 
 ### Running Commands
 ```bash
-# Temporarily unblock domains with reason
-sudo glocker -unblock "reddit.com,youtube.com:work"
+# Start a focus session (or permanent)
+glocker -focus 30m
+
+# Pause an active focus session (mindful challenge)
+glocker -pause 15m
 
 # Add domains to the block list (in memory only, until restart/reinstall)
 sudo glocker -block "example.com,another.com"
@@ -342,15 +330,18 @@ type Config struct {
     LogLevel string
     User     string // machine-wide account: whose sudo to restrict, whose desktop to track
 
+    // Focus session toggles (single source of truth for enabling blockers).
+    Focus FocusConfig // .Domains, .Programs, .Sudoers, .ViolationTracking, .BrowserPolicies
+
     // Blocking mechanisms.
-    Domains  DomainsConfig  // .Enabled, .HostsPath, .KillOnBlock, .BlockedAccessCommand, .Unblocking, .List []Domain
-    Programs ProgramsConfig // .Enabled, .CheckInterval, .List []ForbiddenProgram
+    Domains  DomainsConfig  // .HostsPath, .KillOnBlock, .BlockedAccessCommand, .List []Domain
+    Programs ProgramsConfig // .CheckInterval, .List []ForbiddenProgram
     Content  ContentConfig  // .Monitoring (ContentMonitoringConfig), .Keywords (ExtensionKeywordsConfig)
     Sudoers  SudoersConfig
 
-    // Uninstall friction & accountability.
-    MindfulUninstall MindfulUninstallConfig
-    Lifecycle        LifecycleConfig // install/uninstall logging + valid -uninstall reasons
+    // Friction gates & accountability.
+    Mindful   MindfulConfig
+    Lifecycle LifecycleConfig // install/uninstall/focus/pause/resume logging + valid -uninstall reasons
 
     // Accountability & telemetry.
     ViolationTracking ViolationTrackingConfig
@@ -364,36 +355,23 @@ type Config struct {
 }
 
 type Domain struct {
-    Name         string
-    BlockWindows []TimeWindow // If empty, domain is always blocked (default); else blocked only during these windows
-    LogBlocking  bool         // Log each block hit for this domain
-    Unblockable  bool         // Set to true to allow temporary unblocking (default: false = permanent)
+    Name        string
+    LogBlocking bool // Log each block hit for this domain
 }
 
 type SudoersConfig struct {
-    Enabled            bool
     AllowedSudoersLine string
     BlockedSudoersLine string
-    AllowWindows       []TimeWindow // sudo ALLOWED during these windows, blocked outside (empty = always blocked)
     // Note: the sudo user is Config.User (top-level), not a field here.
 }
 
 type ForbiddenProgram struct {
-    Name         string
-    KillWindows  []TimeWindow // killed DURING these windows
-    AllowWindows []TimeWindow // killed OUTSIDE these windows (only consulted when KillWindows is empty)
-    Extendible   bool         // allows a one-hour runtime grant via `glocker -extend`, max once per rolling 24h
+    Name string
 }
 
-// Domain blocking logic (internal/enforcement/domains.go):
-// - No block windows → Always blocked (permanent by default)
-// - Block windows specified → Blocked only during those windows
-// - Unblockable flag → Allows temporary unblocking (default: permanent)
-
-// Forbidden program kill logic (internal/monitoring/forbidden.go):
-// - In any KillWindow → killed
-// - Else AllowWindows non-empty → killed unless inside an AllowWindow
-// - Else both empty → always killed (legacy default)
+// All configured domains and programs are enforced whenever focus is active
+// and the corresponding focus.* toggle is enabled. To unblock temporarily,
+// pause the focus session with `glocker -pause <duration>`.
 ```
 
 ### Control Flow
@@ -417,14 +395,15 @@ type ForbiddenProgram struct {
    - Usage monitor when `usage_monitor.enabled` (internal/usage/)
    - Syncer to glockpeek when `cfg.Sync.Enabled` (internal/syncer/)
 4. `enforcement.InitialEnforcement()`, then `EnforcementCheck()` every 60s
-   (internal/enforcement/state.go): rewrites hosts/sudoers only when time windows,
-   temp unblocks or sudo state changed, or the hosts checksum no longer matches
+   (internal/enforcement/state.go) and on focus state transitions: rewrites
+   hosts/sudoers/browser policies when focus state changes or the hosts checksum
+   no longer matches
 
 **Socket Commands** (internal/ipc/server.go, `HandleConnection`):
 - Client sends command via Unix socket at `/var/glocker/glocker.sock`
   (`root:glocker` 0660, in a 0750 dir; group members can connect)
 - One command per connection. Format: `"action:payload\n"` (e.g., `"block:example.com\n"`)
-- Commands: `ping`, `status`, `info`, `unblock`, `block`, `block-app`, `panic`, `extend`, `lock`, `add-keyword`, `resync`, `uninstall`
+- Commands: `ping`, `status`, `info`, `focus`, `pause`, `resume`, `focus-state`, `block`, `block-app`, `panic`, `lock`, `add-keyword`, `resync`, `uninstall`
 - `uninstall` and `resync` require the peer's real uid to be 0 (SO_PEERCRED), i.e. sudo
 - `status`/`info` return multi-line output ending with `"END"`; the others reply with
   a single `OK: …` / `ERROR: …` line (`ping` → `pong`)
@@ -435,7 +414,7 @@ type ForbiddenProgram struct {
 - `/etc/glocker/config.yaml` - Main configuration
 - `/var/glocker/glocker.sock` - Unix socket for IPC
 - `/var/log/glocker/reports.log` - Content monitoring logs
-- `/var/log/glocker/unblocks.log` - Unblock request logs
+- `/var/log/glocker/unblocks.log` - Legacy unblock request logs (retained for historical glockpeek sync)
 - `/etc/hosts` - Modified with GLOCKER markers
 - `/etc/sudoers.d/glocker` - glocker's sudo-window drop-in (`/etc/sudoers` itself is never edited)
 - `/var/lib/glocker/sudo/takeover.json` (+ `moved/`) - what install took over from the user's sudo, replayed by uninstall
@@ -461,27 +440,9 @@ type ForbiddenProgram struct {
 - No active tamper-detection/self-healing module exists; a heartbeat gap on glockpeek is the tamper signal instead
 
 **Accountability**:
-- Logs all unblock attempts with reasons; syncs violations/unblocks/lifecycle to glockpeek
+- Syncs violations, lifecycle events (including focus/pause/resume), and any legacy unblock logs to glockpeek
 - Email notifications and the daily report are handled by **glockpeek**, per-account —
   the agent sends no email and holds no Mailgun key
-
-### Time Window Logic
-
-All time windows share the same `TimeWindow` shape (HH:MM + day-of-week array);
-the YAML key name carries the semantics:
-```yaml
-block_windows:        # or allow_windows / kill_windows depending on the field
-  - start: "09:00"
-    end: "17:00"
-    days: ["Mon", "Tue", "Wed", "Thu", "Fri"]
-```
-
-Applied to (all in internal/config/types.go):
-- Domain blocking — `Domain.BlockWindows` (yaml: `block_windows`), blocked during
-- Sudoers restrictions — `SudoersConfig.AllowWindows` (yaml: `allow_windows`), sudo allowed during
-- Forbidden programs — `ForbiddenProgram.KillWindows` (killed during) / `ForbiddenProgram.AllowWindows` (killed outside)
-- Evaluation: `utils.InAnyWindow` (internal/utils/time.go), used by
-  internal/enforcement/domains.go, state.go, sudoers.go and monitoring/forbidden.go
 
 ### HTTP(s) Servers (port 80, 443)
 
@@ -705,7 +666,7 @@ glocker/
 - `usage` imports `config`, `utils`; `lock` imports `utils`; `connect` imports `config`, `e2e`
 - `stats` imports `reports`, `store`; `report` imports `store`; `accountability` imports `config`, `report`, `store`; `mailer`, `reports` import `config`
 - `editor` imports `config`, `utils`
-- `utils` imports `config` (for `TimeWindow`) and nothing else
+- `utils` imports nothing internal
 - `config`, `state`, `store`, `e2e`, `envcheck`, `precheck`, `heartbeat`, `mindful` import no internal packages
 
 When searching for functionality:

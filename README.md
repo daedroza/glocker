@@ -7,15 +7,18 @@
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/4qJp9uYyam)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/noufalibrahim)
 
-A distraction blocker for Linux. It blocks sites and apps on a schedule, makes
-turning it off slow and deliberate, and logs your usage.
+A distraction blocker for Linux. It blocks sites and apps during focus sessions,
+makes turning it off slow and deliberate, and logs your usage.
 
 ## Features
 
-- **Site blocking** through `/etc/hosts`, always or during set windows, with
-  logged temporary unblocks.
-- **Program blocking**: listed programs are killed during their windows.
-- **Sudo window**: sudo only works during the hours you choose (Debian, Ubuntu,
+- **Focus sessions**: start with `glocker -focus <duration|permanent>`, pause
+  with `glocker -pause <duration|permanent>` (gated by a typing challenge), or
+  end a pause early with `glocker -resume`.
+- **Site blocking** through `/etc/hosts` while focus is active (plus optional
+  extension-free browser URL block policies).
+- **Program blocking**: listed programs are killed while focus is active.
+- **Sudo blocking**: sudo is restricted while focus is active (Debian, Ubuntu,
   Fedora, Omarchy, Arch).
 - **Browser extension** for Firefox and Chrome that blocks pages by keyword.
 - **Screen lock** after repeated violations (`glocklock`).

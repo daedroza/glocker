@@ -222,7 +222,7 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 
 	// Step 4a: Add the managed user to the glocker group (created earlier). Members
 	// reach the socket root:glocker 0660 and read the config, so the self-management
-	// commands (status, info, unblock, extend, …) work without sudo; uninstall/resync
+	// commands (status, info, focus, pause, resume, …) work without sudo; uninstall/resync
 	// still need real root. NOTE: group membership only takes effect on the user's
 	// NEXT login — until then they must use sudo or `newgrp glocker`.
 	if cfg.User != "" {

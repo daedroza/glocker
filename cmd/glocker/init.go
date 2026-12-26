@@ -44,10 +44,8 @@ func detectEnv() envProfile {
 // initResult tells the caller what the wizard did, so the next-steps message can
 // speak to the actual choices.
 type initResult struct {
-	login          string
-	sudoRestricted bool
-	sudoWindowLine int // 1-based line of sudoers.allow_windows in the written config
-	hosted         bool
+	login  string
+	hosted bool
 }
 
 func runInit(confPath string) (initResult, error) {
@@ -118,32 +116,6 @@ func initConfig(confPath string, in io.Reader, interactive bool) (initResult, er
 	}
 	seedPersonalDomains(filepath.Dir(confPath))
 	return res, nil
-}
-
-// lineOf returns the 1-based line number of `key:` within a top-level `stanza:`
-// block, or 0 if not found.
-func lineOf(text, stanza, key string) int {
-	lines := strings.Split(text, "\n")
-	sre := regexp.MustCompile(`^` + regexp.QuoteMeta(stanza) + `:`)
-	kre := regexp.MustCompile(`^\s+` + regexp.QuoteMeta(key) + `:`)
-	in := false
-	for i, ln := range lines {
-		if sre.MatchString(ln) {
-			in = true
-			continue
-		}
-		if !in {
-			continue
-		}
-		if ln != "" && ln[0] != ' ' && ln[0] != '\t' {
-			in = false
-			continue
-		}
-		if kre.MatchString(ln) {
-			return i + 1
-		}
-	}
-	return 0
 }
 
 // wantFreshConfig reports whether -init should write a new config: always when

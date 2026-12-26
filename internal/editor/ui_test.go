@@ -37,6 +37,9 @@ func TestSectionLayoutAndReasonsPath(t *testing.T) {
 		if s.title == "Content" {
 			t.Fatal("Content section should be hidden from the editor UI")
 		}
+		if s.title == "Unblocking" {
+			t.Fatal("Unblocking section should be hidden from the editor UI")
+		}
 		if s.title == "Sudo" {
 			sudoSec = s
 		}
@@ -85,5 +88,23 @@ func TestSectionLayoutAndReasonsPath(t *testing.T) {
 	}
 	if len(reasonsField.path) != 1 || reasonsField.path[0] != "lifecycle" {
 		t.Fatalf("Uninstall reasons path = %v, want [lifecycle]", reasonsField.path)
+	}
+
+	// Domain and program details must not expose schedule, unblockable, or extendible rows.
+	domRaw := "domains:\n  list:\n    - name: \"example.com\"\nprograms:\n  list:\n    - name: \"steam\"\n"
+	must(t, os.WriteFile(p, []byte(domRaw), 0o644))
+	d2, err := Load(p)
+	must(t, err)
+	a2 := newApp(d2, ".new")
+	for _, r := range a2.domainDetail(d2.Domains()[0]).build() {
+		if r.label == "Unblockable" || r.label == "Blocked" {
+			t.Fatalf("domainDetail should not expose %q row", r.label)
+		}
+	}
+	progNode := path(d2.cfg(), "programs", "list").Content[0]
+	for _, r := range a2.programDetail(progNode).build() {
+		if r.label == "Extendible" || r.label == "Killed" {
+			t.Fatalf("programDetail should not expose %q row", r.label)
+		}
 	}
 }

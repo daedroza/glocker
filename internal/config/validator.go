@@ -3,15 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
-	"time"
 )
 
 // Common validation errors
 var (
-	ErrInvalidTimeWindow  = errors.New("invalid time window")
-	ErrEmptyDomainName    = errors.New("domain name cannot be empty")
-	ErrEmptyProgramName   = errors.New("forbidden program name cannot be empty")
-	ErrEmptyTimeWindowDay = errors.New("time window must specify at least one day")
+	ErrEmptyDomainName  = errors.New("domain name cannot be empty")
+	ErrEmptyProgramName = errors.New("forbidden program name cannot be empty")
 )
 
 // ValidateConfig validates the entire configuration structure.
@@ -29,14 +26,6 @@ func ValidateConfig(config *Config) error {
 		if domain.Name == "" {
 			return ErrEmptyDomainName
 		}
-		for _, window := range domain.BlockWindows {
-			if !isValidTime(window.Start) || !isValidTime(window.End) {
-				return fmt.Errorf("invalid time format for domain %s block_windows (use HH:MM): %w", domain.Name, ErrInvalidTimeWindow)
-			}
-			if len(window.Days) == 0 {
-				return fmt.Errorf("block window for %s: %w", domain.Name, ErrEmptyTimeWindowDay)
-			}
-		}
 	}
 
 	// Validate sudoers config
@@ -50,14 +39,6 @@ func ValidateConfig(config *Config) error {
 		if config.Sudoers.BlockedSudoersLine == "" {
 			return fmt.Errorf("sudoers.blocked_sudoers_line cannot be empty when focus.sudoers is enabled")
 		}
-		for _, window := range config.Sudoers.AllowWindows {
-			if !isValidTime(window.Start) || !isValidTime(window.End) {
-				return fmt.Errorf("invalid time format in sudoers allow_windows (use HH:MM): %w", ErrInvalidTimeWindow)
-			}
-			if len(window.Days) == 0 {
-				return fmt.Errorf("sudoers allow_windows entry: %w", ErrEmptyTimeWindowDay)
-			}
-		}
 	}
 
 	// Validate forbidden programs config
@@ -65,22 +46,6 @@ func ValidateConfig(config *Config) error {
 		for _, program := range config.Programs.List {
 			if program.Name == "" {
 				return ErrEmptyProgramName
-			}
-			for _, window := range program.KillWindows {
-				if !isValidTime(window.Start) || !isValidTime(window.End) {
-					return fmt.Errorf("invalid time format for forbidden program %s kill_windows (use HH:MM): %w", program.Name, ErrInvalidTimeWindow)
-				}
-				if len(window.Days) == 0 {
-					return fmt.Errorf("kill window for forbidden program %s: %w", program.Name, ErrEmptyTimeWindowDay)
-				}
-			}
-			for _, window := range program.AllowWindows {
-				if !isValidTime(window.Start) || !isValidTime(window.End) {
-					return fmt.Errorf("invalid time format for forbidden program %s allow_windows (use HH:MM): %w", program.Name, ErrInvalidTimeWindow)
-				}
-				if len(window.Days) == 0 {
-					return fmt.Errorf("allow window for forbidden program %s: %w", program.Name, ErrEmptyTimeWindowDay)
-				}
 			}
 		}
 	}
@@ -94,10 +59,4 @@ func ValidateConfig(config *Config) error {
 	}
 
 	return nil
-}
-
-// isValidTime checks if a time string is in valid HH:MM format.
-func isValidTime(timeStr string) bool {
-	_, err := time.Parse("15:04", timeStr)
-	return err == nil
 }

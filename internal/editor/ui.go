@@ -43,7 +43,7 @@ func frameHead(corner, title string, st lipgloss.Style, w int) string {
 
 var gutter = dimStyle.Render("│ ")
 
-// banner is the bar across the top: who can edit and the sudo window.
+// banner is the bar across the top: who can edit and whether editing is locked.
 type banner struct {
 	label, text string
 	alert       bool // red read-only bar, else yellow edit bar

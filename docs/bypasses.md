@@ -1,7 +1,7 @@
 # Known bypasses (no root required)
 
 Every mechanism in glocker is defeatable by someone with root, and that's by
-design — the escape hatches (`-uninstall`, `-unblock`, `-extend`) exist so the
+design — the escape hatches (`-uninstall`, `-pause`) exist so the
 system stays a friction device rather than a prison. This document tracks the
 narrower and more damaging class: **bypasses that need no root at all**, are
 near-zero effort, and leave nothing in the accountability log.

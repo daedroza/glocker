@@ -9,16 +9,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"glocker/internal/config"
-	"glocker/internal/enforcement"
 	"glocker/internal/monitoring"
 	"glocker/internal/state"
-	"glocker/internal/utils"
 )
 
 // blockedDomainCache stores domains that have been checked, populated on first access.
@@ -132,15 +129,8 @@ func isHostBlocked(host string) (bool, string) {
 		}
 		if domainConfig != nil {
 			domainCache.mu.RUnlock()
-			if domainConfig.Unblockable && enforcement.IsTempUnblocked(checkDomain, now) {
-				return false, ""
-			}
-			if len(domainConfig.BlockWindows) == 0 || utils.InAnyWindow(domainConfig.BlockWindows, now) {
-				// Domain is blocked and cached
-				slog.Debug("Cache hit: domain is blocked", "host", host, "matched", checkDomain)
-				return true, checkDomain
-			}
-			return false, ""
+			slog.Debug("Cache hit: domain is blocked", "host", host, "matched", checkDomain)
+			return true, checkDomain
 		}
 	}
 	domainCache.mu.RUnlock()
@@ -169,18 +159,10 @@ func isHostBlocked(host string) (bool, string) {
 		// Find in config
 		for _, configDomain := range freshCfg.Domains.List {
 			if configDomain.Name == checkDomain {
-				// Cache the domain config so future window flips evaluate accurately.
 				cachedDomain := configDomain // Copy
 				domainCache.domains[checkDomain] = &cachedDomain
-				if configDomain.Unblockable && enforcement.IsTempUnblocked(checkDomain, now) {
-					return false, ""
-				}
-				// Domains without time windows are permanently blocked by default.
-				if len(configDomain.BlockWindows) == 0 || utils.InAnyWindow(configDomain.BlockWindows, now) {
-					slog.Debug("Cached blocked domain", "domain", checkDomain)
-					return true, checkDomain
-				}
-				return false, ""
+				slog.Debug("Cached blocked domain", "domain", checkDomain)
+				return true, checkDomain
 			}
 		}
 
@@ -424,18 +406,13 @@ func HandleSSERequest(cfg *config.Config, w http.ResponseWriter, r *http.Request
 
 // GetBlockingReason returns a human-readable reason for why a domain is blocked.
 // Checks cfg.Domains.List if populated (tests), otherwise uses cache or loads from disk.
-func GetBlockingReason(cfg *config.Config, domain string, now time.Time) string {
-	currentDay := now.Weekday().String()[:3]
-	currentTime := now.Format("15:04")
-
-	var configDomain config.Domain
+func GetBlockingReason(cfg *config.Config, domain string, _ time.Time) string {
 	found := false
 
 	// If cfg.Domains.List is populated (e.g., in tests), use it directly
 	if len(cfg.Domains.List) > 0 {
 		for _, d := range cfg.Domains.List {
 			if d.Name == domain {
-				configDomain = d
 				found = true
 				break
 			}
@@ -448,8 +425,6 @@ func GetBlockingReason(cfg *config.Config, domain string, now time.Time) string 
 		domainCache.mu.RUnlock()
 
 		if exists && cachedDomain != nil {
-			// Use cached domain config
-			configDomain = *cachedDomain
 			found = true
 		} else {
 			// Not cached, load from disk
@@ -462,7 +437,6 @@ func GetBlockingReason(cfg *config.Config, domain string, now time.Time) string 
 			// Find the domain in the config
 			for _, d := range freshCfg.Domains.List {
 				if d.Name == domain {
-					configDomain = d
 					found = true
 					break
 				}
@@ -474,20 +448,5 @@ func GetBlockingReason(cfg *config.Config, domain string, now time.Time) string 
 		return "blocked by glocker"
 	}
 
-	// NEW BEHAVIOR: Domains without block windows are always blocked (permanent by default)
-	if len(configDomain.BlockWindows) == 0 {
-		if configDomain.Unblockable {
-			return "always blocked (can be temporarily unblocked)"
-		}
-		return "always blocked (permanent)"
-	}
-
-	// Check which block window is active
-	for _, window := range configDomain.BlockWindows {
-		if slices.Contains(window.Days, currentDay) && utils.IsInTimeWindow(currentTime, window.Start, window.End) {
-			return fmt.Sprintf("time-based block (active %s-%s on %s)", window.Start, window.End, strings.Join(window.Days, ","))
-		}
-	}
-
-	return "blocked by glocker"
+	return "always blocked (focus mode)"
 }

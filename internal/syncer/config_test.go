@@ -93,14 +93,13 @@ func sampleConfig() *config.Config {
 	cfg.Focus.Domains = true
 	cfg.Domains.List = []config.Domain{
 		{Name: "always.com"},
-		{Name: "reddit.com", BlockWindows: []config.TimeWindow{{Start: "09:00", End: "17:00", Days: []string{"Mon"}}}},
+		{Name: "reddit.com"},
 	}
-	cfg.Domains.Unblocking.MaxPerDay = 3
 	cfg.Focus.Programs = true
 	cfg.Programs.CheckInterval = 5
 	cfg.Programs.List = []config.ForbiddenProgram{
 		{Name: "brave"},
-		{Name: "chrome", KillWindows: []config.TimeWindow{{Start: "20:00", End: "05:00", Days: []string{"Mon"}}}, Extendible: true},
+		{Name: "chrome"},
 	}
 	cfg.Content.Monitoring.Enabled = true
 	cfg.Content.Keywords.URLKeywords = []string{"porn", "goon"}
@@ -111,7 +110,6 @@ func sampleConfig() *config.Config {
 	cfg.ViolationTracking.TimeWindowMinutes = 60
 	cfg.UsageMonitor.Enabled = true
 	cfg.Focus.Sudoers = true
-	cfg.Sudoers.AllowWindows = []config.TimeWindow{{Start: "10:00", End: "18:00", Days: []string{"Mon"}}}
 	cfg.Panic.Duration = 30
 	cfg.Sync.Enabled = true
 	cfg.Sync.Encrypt = &tru
@@ -127,22 +125,16 @@ func TestBuildConfigSnapshot(t *testing.T) {
 	if got := snap.Domains.Blocked; got != 2 {
 		t.Errorf("blocked = %d, want 2", got)
 	}
-	if got := snap.Domains.AlwaysBlocked; got != 1 {
-		t.Errorf("alwaysBlocked = %d, want 1", got)
+	if got := snap.Domains.AlwaysBlocked; got != 2 {
+		t.Errorf("alwaysBlocked = %d, want 2", got)
 	}
-	if len(snap.Domains.TimeBased) != 1 || snap.Domains.TimeBased[0].Name != "reddit.com" {
-		t.Errorf("timeBased = %+v", snap.Domains.TimeBased)
-	}
-	if len(snap.Programs.AlwaysKilled) != 1 || snap.Programs.AlwaysKilled[0] != "brave" {
+	if len(snap.Programs.AlwaysKilled) != 2 || snap.Programs.AlwaysKilled[0] != "brave" || snap.Programs.AlwaysKilled[1] != "chrome" {
 		t.Errorf("alwaysKilled = %+v", snap.Programs.AlwaysKilled)
-	}
-	if len(snap.Programs.Windowed) != 1 || !snap.Programs.Windowed[0].Extendible {
-		t.Errorf("windowed = %+v", snap.Programs.Windowed)
 	}
 	if snap.Keywords.WhitelistCount != 2 || len(snap.Keywords.URL) != 2 {
 		t.Errorf("keywords = %+v", snap.Keywords)
 	}
-	if snap.Guardrails.CheckIntervalSec != 5 || snap.Guardrails.UnblockMaxPerDay != 3 || snap.Guardrails.PanicDurationMin != 30 {
+	if snap.Guardrails.CheckIntervalSec != 5 || snap.Guardrails.PanicDurationMin != 30 {
 		t.Errorf("guardrails = %+v", snap.Guardrails)
 	}
 }

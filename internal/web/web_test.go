@@ -157,31 +157,8 @@ func TestHandleWebTrackingRequest_DomainsDisabled(t *testing.T) {
 	}
 }
 
-func TestIsHostBlocked_HonorsTempUnblock(t *testing.T) {
-	ClearDomainCache()
-	state.SetTempUnblocks(nil)
-	domainCache.mu.Lock()
-	domainCache.domains["unblockable.example"] = &config.Domain{Name: "unblockable.example", Unblockable: true}
-	domainCache.mu.Unlock()
-	t.Cleanup(func() {
-		ClearDomainCache()
-		state.SetTempUnblocks(nil)
-	})
-
-	if blocked, _ := isHostBlocked("unblockable.example"); !blocked {
-		t.Fatal("expected cached unblockable domain to be blocked without temp unblock")
-	}
-	state.AddTempUnblock("unblockable.example", time.Now().Add(10*time.Minute))
-	if blocked, _ := isHostBlocked("unblockable.example"); blocked {
-		t.Fatal("expected cached unblockable domain to be allowed during temp unblock")
-	}
-}
-
 func TestIsHostBlocked_SubdomainOverridesCachedParent(t *testing.T) {
 	dir := t.TempDir()
-	// sub.parent.example has a window on the wrong day (not blocked right now),
-	// while sub.neg.example is always blocked despite neg.example being cached nil.
-	wrongDay := time.Now().AddDate(0, 0, 1).Weekday().String()[:3]
 	origLoad := loadConfigFn
 	origFocus := state.FocusStatePath
 	loadConfigFn = func() (*config.Config, error) {
@@ -189,7 +166,7 @@ func TestIsHostBlocked_SubdomainOverridesCachedParent(t *testing.T) {
 			Focus: config.FocusConfig{Domains: true},
 			Domains: config.DomainsConfig{List: []config.Domain{
 				{Name: "parent.example"},
-				{Name: "sub.parent.example", BlockWindows: []config.TimeWindow{{Start: "00:00", End: "23:59", Days: []string{wrongDay}}}},
+				{Name: "sub.parent.example"},
 				{Name: "sub.neg.example"},
 			}},
 		}, nil
@@ -205,13 +182,13 @@ func TestIsHostBlocked_SubdomainOverridesCachedParent(t *testing.T) {
 	domainCache.mu.Unlock()
 	t.Cleanup(func() {
 		loadConfigFn = origLoad
-		state.FocusStatePath = origFocus
 		_ = state.ClearFocus()
+		state.FocusStatePath = origFocus
 		ClearDomainCache()
 	})
 
-	if blocked, matched := isHostBlocked("sub.parent.example"); blocked {
-		t.Errorf("sub.parent.example = blocked (%q), want allowed via more-specific subdomain rule", matched)
+	if blocked, matched := isHostBlocked("sub.parent.example"); !blocked || matched != "sub.parent.example" {
+		t.Errorf("sub.parent.example = (%v, %q), want (true, sub.parent.example)", blocked, matched)
 	}
 	if blocked, matched := isHostBlocked("sub.neg.example"); !blocked || matched != "sub.neg.example" {
 		t.Errorf("sub.neg.example = (%v, %q), want (true, sub.neg.example)", blocked, matched)
@@ -385,72 +362,17 @@ func TestHandleBlockedPageRequest_EscapesParams(t *testing.T) {
 	}
 }
 
-func TestGetBlockingReason_PermanentByDefault(t *testing.T) {
+func TestGetBlockingReason_FocusMode(t *testing.T) {
 	cfg := &config.Config{
 		Domains: config.DomainsConfig{List: []config.Domain{
-			{
-				Name: "example.com", // No time windows = permanent by default
-			},
+			{Name: "example.com"},
 		}},
 	}
 
 	reason := GetBlockingReason(cfg, "example.com", time.Now())
 
-	if !strings.Contains(reason, "always blocked") {
-		t.Errorf("Expected 'always blocked', got '%s'", reason)
-	}
-	if !strings.Contains(reason, "permanent") {
-		t.Errorf("Expected 'permanent' in reason, got '%s'", reason)
-	}
-}
-
-func TestGetBlockingReason_Unblockable(t *testing.T) {
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{List: []config.Domain{
-			{
-				Name:        "example.com",
-				Unblockable: true, // Can be temporarily unblocked
-			},
-		}},
-	}
-
-	reason := GetBlockingReason(cfg, "example.com", time.Now())
-
-	if !strings.Contains(reason, "always blocked") {
-		t.Errorf("Expected 'always blocked' in reason, got '%s'", reason)
-	}
-	if !strings.Contains(reason, "temporarily unblocked") {
-		t.Errorf("Expected 'temporarily unblocked' in reason, got '%s'", reason)
-	}
-}
-
-func TestGetBlockingReason_TimeWindow(t *testing.T) {
-	now := time.Now()
-	currentDay := now.Weekday().String()[:3]
-
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{List: []config.Domain{
-			{
-				Name: "example.com",
-				BlockWindows: []config.TimeWindow{
-					{
-						Days:  []string{currentDay},
-						Start: "00:00",
-						End:   "23:59",
-					},
-				},
-			},
-		}},
-	}
-
-	reason := GetBlockingReason(cfg, "example.com", now)
-
-	if !strings.Contains(reason, "time-based block") {
-		t.Errorf("Expected 'time-based block', got '%s'", reason)
-	}
-
-	if !strings.Contains(reason, currentDay) {
-		t.Errorf("Expected current day '%s' in reason, got '%s'", currentDay, reason)
+	if reason != "always blocked (focus mode)" {
+		t.Errorf("Expected 'always blocked (focus mode)', got '%s'", reason)
 	}
 }
 
@@ -491,155 +413,6 @@ func TestLogContentReport(t *testing.T) {
 	}
 	if !strings.Contains(logStr, "example.com") {
 		t.Error("Log should contain domain")
-	}
-}
-
-func TestLogUnblockEntry(t *testing.T) {
-	tmpFile, err := os.CreateTemp("", "glocker-unblock-*.log")
-	if err != nil {
-		t.Fatalf("Failed to create temp file: %v", err)
-	}
-	defer os.Remove(tmpFile.Name())
-	tmpFile.Close()
-
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{Unblocking: config.UnblockingConfig{
-			LogFile: tmpFile.Name(),
-		}},
-	}
-
-	unblockTime := time.Now()
-	restoreTime := unblockTime.Add(30 * time.Minute)
-
-	err = LogUnblockEntry(cfg, "example.com", "work", unblockTime, restoreTime)
-	if err != nil {
-		t.Fatalf("LogUnblockEntry failed: %v", err)
-	}
-
-	content, err := os.ReadFile(tmpFile.Name())
-	if err != nil {
-		t.Fatalf("Failed to read log file: %v", err)
-	}
-
-	// Verify JSON structure
-	var entry state.UnblockLogEntry
-	if err := json.Unmarshal(content, &entry); err != nil {
-		t.Fatalf("Failed to parse log entry: %v", err)
-	}
-
-	if entry.Domain != "example.com" {
-		t.Errorf("Expected domain 'example.com', got '%s'", entry.Domain)
-	}
-	if entry.Reason != "work" {
-		t.Errorf("Expected reason 'work', got '%s'", entry.Reason)
-	}
-}
-
-func TestParseUnblockLog(t *testing.T) {
-	tmpFile, err := os.CreateTemp("", "glocker-unblock-*.log")
-	if err != nil {
-		t.Fatalf("Failed to create temp file: %v", err)
-	}
-	defer os.Remove(tmpFile.Name())
-
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{Unblocking: config.UnblockingConfig{
-			LogFile: tmpFile.Name(),
-		}},
-	}
-
-	// Write test entries
-	now := time.Now()
-	entry1 := state.UnblockLogEntry{
-		UnblockTime: now,
-		RestoreTime: now.Add(30 * time.Minute),
-		Reason:      "work",
-		Domain:      "reddit.com",
-	}
-	entry2 := state.UnblockLogEntry{
-		UnblockTime: now.AddDate(0, 0, -1), // Yesterday
-		RestoreTime: now.AddDate(0, 0, -1).Add(30 * time.Minute),
-		Reason:      "research",
-		Domain:      "youtube.com",
-	}
-
-	file, _ := os.OpenFile(tmpFile.Name(), os.O_APPEND|os.O_WRONLY, 0644)
-	json1, _ := json.Marshal(entry1)
-	json2, _ := json.Marshal(entry2)
-	file.WriteString(string(json1) + "\n")
-	file.WriteString(string(json2) + "\n")
-	file.Close()
-
-	// Parse log
-	stats, err := ParseUnblockLog(cfg)
-	if err != nil {
-		t.Fatalf("ParseUnblockLog failed: %v", err)
-	}
-
-	if stats.TotalCount != 2 {
-		t.Errorf("Expected total count 2, got %d", stats.TotalCount)
-	}
-
-	if stats.TodayCount != 1 {
-		t.Errorf("Expected today count 1, got %d", stats.TodayCount)
-	}
-
-	if stats.ReasonCounts["work"] != 1 {
-		t.Error("Expected 1 'work' reason")
-	}
-
-	if stats.DomainCounts["reddit.com"] != 1 {
-		t.Error("Expected 1 'reddit.com' domain")
-	}
-}
-
-func TestParseUnblockLog_NonExistent(t *testing.T) {
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{Unblocking: config.UnblockingConfig{
-			LogFile: "/nonexistent/file.log",
-		}},
-	}
-
-	stats, err := ParseUnblockLog(cfg)
-	if err != nil {
-		t.Fatalf("Should not error on non-existent file: %v", err)
-	}
-
-	if stats.TotalCount != 0 {
-		t.Errorf("Expected 0 total count, got %d", stats.TotalCount)
-	}
-}
-
-func TestIsValidUnblockReason_NoConfig(t *testing.T) {
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{Unblocking: config.UnblockingConfig{
-			Reasons: []string{},
-		}},
-	}
-
-	// Should allow any reason when none configured
-	if !IsValidUnblockReason(cfg, "anything") {
-		t.Error("Should allow any reason when none configured")
-	}
-}
-
-func TestIsValidUnblockReason_WithConfig(t *testing.T) {
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{Unblocking: config.UnblockingConfig{
-			Reasons: []string{"work", "research", "emergency"},
-		}},
-	}
-
-	if !IsValidUnblockReason(cfg, "work") {
-		t.Error("Should allow valid reason 'work'")
-	}
-
-	if !IsValidUnblockReason(cfg, "WORK") {
-		t.Error("Should be case-insensitive")
-	}
-
-	if IsValidUnblockReason(cfg, "gaming") {
-		t.Error("Should reject invalid reason 'gaming'")
 	}
 }
 

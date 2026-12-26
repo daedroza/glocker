@@ -112,7 +112,7 @@ rm -rf /var/log/glocker/ /var/log/glocker-*.log /var/log/glocker-*.jsonl
 #          are in /var/lib/glocker/firefox-policies.json), then:
 rm -f /usr/local/share/glocker/glocker.xpi /var/lib/glocker/firefox-policies.json
 rm -rf /usr/local/share/glocker/       # also holds lock-background.png
-rm -f /var/lib/glocker/extensions.json # -extend cooldown state
+rm -f /var/lib/glocker/extensions.json # legacy -extend cooldown state (from older versions)
 # GNOME (as your user):
 #   rm -rf ~/.local/share/gnome-shell/extensions/glocker-usage@glocker.app
 #   then drop 'glocker-usage@glocker.app' from:
@@ -124,7 +124,7 @@ rm -f /var/lib/glocker/extensions.json # -extend cooldown state
 ```bash
 pgrep -a glocker || echo "no glocker processes"
 grep GLOCKER /etc/hosts || echo "hosts clean"
-sudo -v && echo "sudo works"            # run outside a blocked window
+sudo -v && echo "sudo works"            # run outside focus mode
 ```
 
 If all four look right, glocker is fully removed.

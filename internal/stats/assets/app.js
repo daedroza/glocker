@@ -4456,7 +4456,7 @@ function renderConfigCard(c, cfg, locked) {
     if ((p.kill || []).length && (p.allow || []).length) detail = `killed ${fmtWindows(p.kill)}<br>else allowed ${fmtWindows(p.allow)}`;
     else if ((p.allow || []).length) detail = `allowed ${fmtWindows(p.allow)}, killed otherwise`;
     else detail = `killed ${fmtWindows(p.kill)}`;
-    return cfgItem(escHtml(p.name) + (p.extendible ? ` <span class="cfg-ext" title="extendible">⏳</span>` : ""), detail);
+    return cfgItem(escHtml(p.name), detail);
   });
   if (prParts.length || prItems.length) {
     main.push(cfgSection("Forbidden programs", prParts.join("") + cfgList(prItems)));
@@ -4707,8 +4707,8 @@ function insightWorkDistraction(usage, idx) {
       kind: "work",
       title: `${escHtml(app)} runs during work hours`,
       evidence: `About ${rec.distract} min of ${escHtml(tagList) || "distraction"} during work hours (${pad2(workStart)}:00–${pad2(workEnd)}:00, weekdays)${eg}. It isn't a forbidden program.`,
-      action: `Kill ${escHtml(app)} during work hours:`,
-      config: `programs:\n  enabled: true\n  list:\n    - name: ${app}\n      kill_windows:\n        - { start: "${pad2(workStart)}:00", end: "${pad2(workEnd)}:00", days: ["Mon", "Tue", "Wed", "Thu", "Fri"] }`,
+      action: `Add ${escHtml(app)} to forbidden programs (killed during focus):`,
+      config: `focus:\n  programs: true\nprograms:\n  list:\n    - name: ${app}`,
       weight: rec.distract,
     });
   }
@@ -4717,8 +4717,8 @@ function insightWorkDistraction(usage, idx) {
 
 // 4. Bedtime lockout: your heaviest-used apps (by active hours, any category)
 // shouldn't be runnable past bedtime — if the app can't run, the domains inside
-// it don't matter. Ranks apps by total active time in the window and suggests a
-// kill window over the bedtime hours (every day). Preventive: an app qualifies on
+// it don't matter. Ranks apps by total active time in the window and suggests
+// adding them to forbidden programs. Preventive: an app qualifies on
 // overall use, not just use already happening at night (that's shown as evidence).
 function insightBedtimeApps(usage, idx) {
   // Attribute real active time per app (eachSampleDuration handles idle/gaps), so
@@ -4735,8 +4735,6 @@ function insightBedtimeApps(usage, idx) {
     byApp.set(a.class, rec);
   });
   if (!grand) return [];
-  const days7 = `["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]`;
-  const win = `{ start: "${pad2(bedStart)}:00", end: "${pad2(bedEnd)}:00", days: ${days7} }`;
   const out = [];
   for (const [app, rec] of byApp) {
     if (idx.forbidden.has(app.toLowerCase())) continue; // already killed
@@ -4747,8 +4745,8 @@ function insightBedtimeApps(usage, idx) {
       kind: "bedtime",
       title: `${escHtml(app)} is one of your biggest time-sinks`,
       evidence: `About ${fmtDur(rec.ms)} of active use in this window (${Math.round(share * 100)}% of your tracked time)${night}. Lock it out overnight so it isn't an option.`,
-      action: `Kill ${escHtml(app)} during bedtime (${pad2(bedStart)}:00–${pad2(bedEnd)}:00):`,
-      config: `programs:\n  enabled: true\n  list:\n    - name: ${app}\n      kill_windows:\n        - ${win}`,
+      action: `Add ${escHtml(app)} to forbidden programs (killed during focus):`,
+      config: `focus:\n  programs: true\nprograms:\n  list:\n    - name: ${app}`,
       weight: rec.ms,
     });
   }
@@ -4773,8 +4771,8 @@ function insightUninstallWindow(lifecycle, idx) {
     kind: "uninstall",
     title: `Uninstalls cluster around ${band.label}`,
     evidence: `${uns.length} uninstalls here, ${band.share}% around ${band.label} (reasons: ${topReasons}). sudo is available then, so uninstall is possible.`,
-    action: `Close the sudo window over ${band.label}:`,
-    config: `sudoers:\n  enabled: true\n  allow_windows:\n    # sudo must not be open across ${band.label}\n    - { start: "09:00", end: "${band.start}", days: ["Mon", "Tue", "Wed", "Thu", "Fri"] }`,
+    action: `Enable sudo blocking during focus sessions:`,
+    config: `focus:\n  sudoers: true`,
   }];
 }
 
@@ -4783,8 +4781,7 @@ function insightUnblockWeakSpots(unblocks) {
   const byDom = new Map();
   for (const u of unblocks || []) {
     const dom = (u.domain || "").toLowerCase();
-    // program:<name> entries are `-extend` program grants, not domain unblocks —
-    // handled by insightRepeatedExtensions.
+    // Skip legacy `program:<name>` `-extend` entries from older logs.
     if (!dom || dom === "🔒" || dom.startsWith("program:")) continue;
     const rec = byDom.get(dom) || { count: 0, reasons: new Set() };
     rec.count++; if (u.reason && u.reason !== "🔒") rec.reasons.add(u.reason);
@@ -4798,38 +4795,8 @@ function insightUnblockWeakSpots(unblocks) {
       kind: "unblock",
       title: `${escHtml(dom)} is unblocked over and over`,
       evidence: `Temporarily unblocked ${rec.count}× in this window${rs ? ` (reasons: ${rs})` : ""}. A recurring weak spot.`,
-      action: `Make it un-unblockable, or lower the daily cap:`,
-      config: `# ${dom}: drop "unblockable: true" from its entry, or tighten\ndomains:\n  unblocking:\n    max_per_day: 1`,
-      weight: rec.count,
-    });
-  }
-  return out.sort((a, b) => b.weight - a.weight).slice(0, 4);
-}
-
-// (bonus) Forbidden programs granted one-hour `-extend` runs over and over. These
-// arrive in the unblocks stream as domain "program:<name>"; the lever is the
-// program's `extendible` flag, not domain unblocking.
-function insightRepeatedExtensions(unblocks) {
-  const byProg = new Map();
-  for (const u of unblocks || []) {
-    const dom = (u.domain || "").toLowerCase();
-    if (!dom.startsWith("program:")) continue;
-    const prog = dom.slice("program:".length);
-    if (!prog || prog === "🔒") continue;
-    const rec = byProg.get(prog) || { count: 0, reasons: new Set() };
-    rec.count++; if (u.reason && u.reason !== "🔒") rec.reasons.add(u.reason);
-    byProg.set(prog, rec);
-  }
-  const out = [];
-  for (const [prog, rec] of byProg) {
-    if (rec.count < INSIGHT.minUnblocks) continue;
-    const rs = [...rec.reasons].slice(0, 3).map(escHtml).join(", ");
-    out.push({
-      kind: "extend",
-      title: `${escHtml(prog)} keeps getting extended`,
-      evidence: `Granted a one-hour extension ${rec.count}× in this window${rs ? ` (reasons: ${rs})` : ""}. A recurring bypass.`,
-      action: `Stop the grant — make ${escHtml(prog)} non-extendible:`,
-      config: `programs:\n  list:\n    - name: ${prog}\n      extendible: false`,
+      action: `Keep it blocked during focus (pause only when needed):`,
+      config: `# Temporary unblocks were replaced by focus mode:\n# glocker -pause 15m`,
       weight: rec.count,
     });
   }
@@ -4891,7 +4858,6 @@ async function renderInsights() {
     { kind: "bedtime", label: "Past bedtime", items: insightBedtimeApps(usage, idx) },
     { kind: "uninstall", label: "Uninstalls", items: insightUninstallWindow(lifecycle, idx) },
     { kind: "unblock", label: "Repeated unblocks", items: insightUnblockWeakSpots(unblocks) },
-    { kind: "extend", label: "Repeated extensions", items: insightRepeatedExtensions(unblocks) },
   ];
 
   const total = groups.reduce((n, g) => n + g.items.length, 0);

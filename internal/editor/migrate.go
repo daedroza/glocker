@@ -20,6 +20,36 @@ const versionKey = "config_version"
 var migrations = []func(*Doc) error{
 	0: func(*Doc) error { return nil }, // v1 only adds config_version itself
 	1: migrateV1ToV2,
+	2: migrateV2ToV3,
+}
+
+// migrateV2ToV3 removes retired temp-unblock, program-extension, and weekly
+// schedule keys superseded by session-based focus mode.
+func migrateV2ToV3(d *Doc) error {
+	root := d.cfg()
+	if root == nil {
+		return nil
+	}
+	if doms := mapGet(root, "domains"); doms != nil {
+		mapDel(doms, "unblocking")
+	}
+	for _, e := range d.Domains() {
+		mapDel(e.Node, "unblockable")
+		mapDel(e.Node, "block_windows")
+	}
+	if list := path(root, "programs", "list"); list != nil {
+		for _, n := range list.Content {
+			if n.Kind == yaml.MappingNode {
+				mapDel(n, "kill_windows")
+				mapDel(n, "allow_windows")
+				mapDel(n, "extendible")
+			}
+		}
+	}
+	if sudoers := mapGet(root, "sudoers"); sudoers != nil {
+		mapDel(sudoers, "allow_windows")
+	}
+	return nil
 }
 
 // migrateV1ToV2 moves per-blocker `enabled` flags into `focus.*` and renames

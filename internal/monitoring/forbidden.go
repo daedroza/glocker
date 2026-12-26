@@ -15,7 +15,6 @@ import (
 	"glocker/internal/config"
 	"glocker/internal/reports"
 	"glocker/internal/state"
-	"glocker/internal/utils"
 )
 
 // Package-level hooks let tests exercise /proc scanning against a fake tree
@@ -27,7 +26,8 @@ var (
 	gracePoll  = 50 * time.Millisecond
 )
 
-// MonitorForbiddenPrograms continuously monitors and kills forbidden programs based on time windows.
+// MonitorForbiddenPrograms continuously monitors and kills configured forbidden
+// programs while focus mode is active.
 func MonitorForbiddenPrograms(cfg *config.Config) {
 	// Set default check interval if not specified
 	checkInterval := cfg.Programs.CheckInterval
@@ -45,10 +45,8 @@ func MonitorForbiddenPrograms(cfg *config.Config) {
 		if !cfg.Focus.Programs || !state.FocusActiveAt(now) {
 			continue
 		}
-		currentDay := now.Weekday().String()[:3]
-		currentTime := now.Format("15:04")
 
-		slog.Debug("Checking for forbidden programs", "current_day", currentDay, "current_time", currentTime)
+		slog.Debug("Checking for forbidden programs", "time", now.Format("15:04"))
 
 		state.ProgramsMu.RLock()
 		programs := make([]config.ForbiddenProgram, len(cfg.Programs.List))
@@ -56,52 +54,9 @@ func MonitorForbiddenPrograms(cfg *config.Config) {
 		state.ProgramsMu.RUnlock()
 
 		for _, program := range programs {
-			if ShouldKill(program, now) {
-				killMatchingProcesses(cfg, program.Name)
-			}
+			killMatchingProcesses(cfg, program.Name)
 		}
 	}
-}
-
-// ShouldKill is the full kill decision for a single program at time now: it
-// consults the configured windows and then defers to any active runtime
-// extension. Exported so the schedule package can ask the same question about a
-// future minute (see internal/schedule).
-func ShouldKill(program config.ForbiddenProgram, now time.Time) bool {
-	if !isProgramForbidden(program, now) {
-		return false
-	}
-	if program.Extendible && state.ExtensionActiveAt(program.Name, now) {
-		slog.Debug("Program kept alive by active extension", "program", program.Name)
-		return false
-	}
-	return true
-}
-
-// isProgramForbidden decides whether a program should be killed right now.
-// Precedence: a matching kill window always wins. If only allow windows are
-// set, the program is forbidden outside them. If both lists are empty, the
-// program is always forbidden (legacy default).
-func isProgramForbidden(program config.ForbiddenProgram, now time.Time) bool {
-	if utils.InAnyWindow(program.KillWindows, now) {
-		slog.Debug("Program is forbidden in current kill window", "program", program.Name)
-		return true
-	}
-
-	if len(program.AllowWindows) > 0 {
-		if utils.InAnyWindow(program.AllowWindows, now) {
-			return false
-		}
-		slog.Debug("Program is forbidden outside its allow windows", "program", program.Name)
-		return true
-	}
-
-	if len(program.KillWindows) == 0 {
-		slog.Debug("Program has no windows - blocking completely", "program", program.Name)
-		return true
-	}
-
-	return false
 }
 
 // terminateMatching scans /proc for processes matching programName
@@ -279,8 +234,7 @@ func killMatchingProcesses(cfg *config.Config, programName string) {
 // names, recording violations and sending accountability notifications just as
 // the periodic monitor would. It is used by `glocker -block-app` so a freshly
 // blocked program is terminated right away instead of waiting for the next
-// monitor tick. Programs added via -block-app have no time windows (killed
-// always), so no window check is needed.
+// monitor tick.
 func KillForbiddenNow(cfg *config.Config, names []string) {
 	for _, name := range names {
 		name = strings.TrimSpace(name)
@@ -294,7 +248,7 @@ func KillForbiddenNow(cfg *config.Config, names []string) {
 // KillOnBlock terminates the processes listed in cfg.Domains.KillOnBlock. It is meant to
 // run right after a domain is blocked: browsers cache DNS internally, so a newly
 // blocked domain stays reachable until they restart. Unlike forbidden-program
-// kills this ignores time windows and is NOT recorded as a violation — closing a
+// kills this is NOT recorded as a violation — closing a
 // browser so it re-reads /etc/hosts is expected behavior, not an infraction.
 func KillOnBlock(cfg *config.Config) {
 	if len(cfg.Domains.KillOnBlock) == 0 {

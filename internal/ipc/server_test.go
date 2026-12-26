@@ -139,9 +139,9 @@ func TestFocusPauseResumeOverIPC_NonRootAllowed(t *testing.T) {
 	origPeer := peerUIDFn
 	peerUIDFn = func(net.Conn) (uint32, error) { return 1000, nil }
 	t.Cleanup(func() {
+		_ = state.ClearFocus()
 		state.FocusStatePath = origFocus
 		peerUIDFn = origPeer
-		_ = state.ClearFocus()
 	})
 
 	cfg := &config.Config{

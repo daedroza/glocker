@@ -10,14 +10,11 @@ import (
 	"glocker/internal/sudoplan"
 )
 
-// RunOnce performs a single enforcement cycle, applying all configured blocking mechanisms.
-// It updates the hosts file and sudoers restrictions based on current time windows.
+// RunOnce performs a single enforcement cycle, applying all configured blocking mechanisms
+// while a focus session is active.
 func RunOnce(cfg *config.Config, dryRun bool) {
 	now := time.Now()
 	slog.Debug("Starting enforcement run", "time", now.Format("2006-01-02 15:04:05"), "dry_run", dryRun)
-
-	// Clean up expired temporary unblocks
-	CleanupExpiredUnblocks(now)
 
 	if cfg.Focus.Domains && state.FocusActiveAt(now) {
 		blockedDomains := GetDomainsToBlock(cfg, now)
