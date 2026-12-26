@@ -34,6 +34,9 @@ func TestSectionLayoutAndReasonsPath(t *testing.T) {
 		if s.title == "Lifecycle" {
 			t.Fatal("Lifecycle section should be hidden from the editor UI")
 		}
+		if s.title == "Content" {
+			t.Fatal("Content section should be hidden from the editor UI")
+		}
 		if s.title == "Sudo" {
 			sudoSec = s
 		}

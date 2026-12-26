@@ -70,8 +70,7 @@ func logOpenBypassRoutes(managedUser string) {
 }
 
 // InstallGlocker performs the complete installation of Glocker on the system.
-// This includes copying the binary, config file, setting up systemd service,
-// and installing the browser extensions (Firefox and Chrome policies).
+// This includes copying the binary, config file, and setting up systemd services.
 // confPath is the source config to install (its directory also holds conf.d/).
 // Callers pass a path so the config can live outside the source tree (e.g. a
 // private ops repo) while code assets (extras/*.service) stay relative to CWD.
@@ -304,44 +303,7 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 		log.Printf("Warning: failed to install heartbeat watchdog: %v", err)
 	}
 
-	// Step 5: Install the signed Firefox extension (fetched from the site if not
-	// built locally) and its enterprise force-install policy. If the signed xpi
-	// can't be obtained, DON'T fail the whole install — enforcement works without
-	// the extension — but flag it loudly here and summarise again at the end.
-	firefoxExtensionOK := false
-	if err := CreateFirefoxExtension(); err != nil {
-		log.Println()
-		log.Printf("⚠️  Firefox extension NOT installed — couldn't obtain the signed xpi:")
-		log.Printf("       %v", err)
-		log.Println("⚠️  Firefox content monitoring will be INACTIVE until it's added manually.")
-		log.Println()
-	} else if err := InstallFirefoxExtension(); err != nil {
-		log.Println()
-		log.Printf("⚠️  Firefox extension policy NOT installed: %v", err)
-		log.Println("⚠️  Firefox content monitoring will be INACTIVE until this is fixed.")
-		log.Println()
-	} else {
-		firefoxExtensionOK = true
-	}
-
-	// Step 5a: Chrome-family policies. Chrome fetches the extension itself from
-	// glockerapp.com; the policies also close incognito, guest mode and secure
-	// DNS, so they go in even if the site can't be reached right now.
-	chromeExtensionOK := true
-	if err := InstallChromePolicies(); err != nil {
-		chromeExtensionOK = false
-		log.Println()
-		log.Printf("⚠️  Chrome policies NOT fully installed: %v", err)
-		log.Println()
-	}
-	if err := CheckChromeUpdateURL(); err != nil {
-		log.Println()
-		log.Printf("⚠️  Couldn't reach the Chrome extension: %v", err)
-		log.Println("⚠️  Chrome will install it once glockerapp.com is reachable.")
-		log.Println()
-	}
-
-	// Step 5b: Install the GNOME Shell window-bridge extension (GNOME/Wayland
+	// Step 5: Install the GNOME Shell window-bridge extension (GNOME/Wayland
 	// only; self-skips elsewhere) so usage tracking works there too.
 	InstallGnomeExtension(&cfg)
 	// Same for KDE Plasma / KWin on Wayland (self-skips off KDE).
@@ -409,18 +371,6 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 	log.Println("🎉 Installation complete!")
 	log.Println("   Run 'glocker -status' to check the current status.")
 	log.Println("   Re-run 'sudo glocker -check' anytime to re-audit bypass routes + capabilities.")
-
-	if !chromeExtensionOK {
-		log.Println()
-		log.Println("⚠️  Chrome policies are NOT fully installed (see the warning above).")
-	}
-	if !firefoxExtensionOK {
-		log.Println()
-		log.Println("⚠️  Firefox content monitoring is NOT active.")
-		log.Println("    The browser extension couldn't be installed (see the warning above).")
-		log.Println("    Everything else — domain blocking, forbidden programs, sudoers — still works.")
-		log.Println("    To enable it, follow \"Firefox extension (manual install)\" in the README.")
-	}
 
 	return nil
 }

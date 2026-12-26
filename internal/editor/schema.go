@@ -87,15 +87,6 @@ func sections() []*section {
 			{key: "check_interval_seconds", label: "Check every", kind: kInt, unit: " s", help: "How often running processes are checked."},
 			{kind: kCustom, custom: (*app).programRows},
 		}},
-		{title: "Content", help: "Keyword blocking in the browser extension.", path: []string{"content"}, state: func(m *yaml.Node) string {
-			return enabledState(mapGet(m, "monitoring"))
-		}, fields: []field{
-			{key: "monitoring.enabled", label: "Report violations", kind: kBool, help: "Log keyword hits reported by the browser extension."},
-			{key: "keywords.url_keywords", label: "URL keywords", kind: kList, zero: "none", help: "Pages whose address contains one of these are blocked."},
-			{key: "keywords.content_keywords", label: "Page keywords", kind: kList, zero: "none", help: "Pages whose text contains one of these are blocked."},
-			{key: "keywords.whitelist", label: "Never scanned", kind: kList, zero: "none", help: "Sites the extension never scans or blocks."},
-			{key: "monitoring.log_file", label: "Log file", kind: kStr},
-		}},
 		{title: "Sudo", help: "Controls sudo access with allowed and restricted sudoers lines.", path: []string{"sudoers"}, state: enabledState, fields: []field{
 			{key: "enabled", label: "Sudo control", kind: kBool, help: "Enable sudo control using the lines below."},
 			{kind: kHeader, label: "Advanced"},
