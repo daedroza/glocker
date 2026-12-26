@@ -457,7 +457,7 @@ type ForbiddenProgram struct {
 - Socket `root:glocker` 0660; `uninstall`/`resync` need real root (SO_PEERCRED)
 - /etc/hosts block rewritten every enforcement cycle
 - Sudoers restrictions prevent privilege escalation
-- Mindful-uninstall friction (`mindful_uninstall`, internal/mindful) before uninstall completes
+- Mindful challenge friction (`mindful`, internal/mindful) before pause, hard pause, and uninstall complete
 - No active tamper-detection/self-healing module exists; a heartbeat gap on glockpeek is the tamper signal instead
 
 **Accountability**:

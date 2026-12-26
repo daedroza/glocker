@@ -1,39 +1,9 @@
 package editor
 
-// Editing needs root, and with sudo control on, root is only reachable inside
-// the sudo windows. Without root the editor opens read-only and says when sudo
-// next opens; with it, it says when the window closes. Both are worked out
-// from the config's own sudo windows.
+// Editing needs root. Without root the editor opens read-only; with it, the
+// banner summarizes whether focus.sudoers restricts sudo while focus is active.
 
-import (
-	"fmt"
-	"time"
-
-	"glocker/internal/config"
-	"glocker/internal/utils"
-)
-
-// nextFlip scans forward minute by minute (up to 8 days) for the next time
-// sudo availability changes. ok is false if it never changes.
-func nextFlip(ws []config.TimeWindow, now time.Time) (allowed bool, at time.Time, ok bool) {
-	now = now.Truncate(time.Minute)
-	allowed = utils.InAnyWindow(ws, now)
-	for t := now.Add(time.Minute); t.Before(now.AddDate(0, 0, 8)); t = t.Add(time.Minute) {
-		if utils.InAnyWindow(ws, t) != allowed {
-			return allowed, t, true
-		}
-	}
-	return allowed, time.Time{}, false
-}
-
-func fmtWhen(t, now time.Time) string {
-	clock := t.Format("15:04")
-	if t.YearDay() != now.YearDay() || t.Year() != now.Year() {
-		clock = t.Format("Mon 15:04")
-	}
-	d := t.Sub(now).Round(time.Minute)
-	return fmt.Sprintf("%s (in %dh %02dm)", clock, int(d.Hours()), int(d.Minutes())%60)
-}
+import "time"
 
 // sudoNote describes sudo restriction state based on focus.sudoers.
 func sudoNote(d *Doc, now time.Time) string {

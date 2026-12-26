@@ -374,13 +374,13 @@ as root. The valid reasons are in `lifecycle.reasons` and
 information on uninstallations.
 
 However, even in the sudo window, if you just uninstall it, it's not
-very useful so we have something called `mindful_uninstall`. This is
+very useful so we have something called `mindful`. This is
 something to battle what Nir Eyal calls a *liminal moment* in his
 book. Imagine you're tired or stressed and want a quick break. Now,
 the comfort of the habit that you want to break becomes appealing and
 you have to make a decision - Do you fight it and stay away or do you
 give in, uninstall glocker and indulge? Well, if you turn on
-`mindful_uninstall`, it will force you type a sentence with a slow
+`mindful`, it will force you type a sentence with a slow
 deliberate cadence that will give you the time to let the urge die
 out. Remember, any resistance to the easiness of the habit means that
 it won't form or amplify.

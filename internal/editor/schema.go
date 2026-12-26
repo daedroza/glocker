@@ -108,8 +108,8 @@ func sections() []*section {
 			{key: "recent_lines", label: "Sentences on repeat", kind: kInt, zero: dflt(config.DefaultMindfulRecentLines), help: "Sentences to type on a repeat action."},
 			{key: "sentences", label: "Custom sentences", kind: kList, zero: "built-in", help: "Your own sentence pool. Empty uses the built-in one."},
 			{kind: kHeader, label: "Hard pause"},
-			{key: "hard_pause.lines", label: "Sentences (hard)", kind: kInt, zero: "default (2)", help: "Base sentences for `-pause permanent`."},
-			{key: "hard_pause.recent_lines", label: "On repeat (hard)", kind: kInt, zero: "default (4)", help: "Sentences for repeat `-pause permanent`."},
+			{key: "hard_pause.lines", label: "Sentences (hard)", kind: kInt, zero: "max(lines×2, 2)", help: "Base sentences for `-pause permanent`."},
+			{key: "hard_pause.recent_lines", label: "On repeat (hard)", kind: kInt, zero: "max(repeat, 4)", help: "Sentences for repeat `-pause permanent`."},
 		}},
 		{title: "Violations", help: "Too many blocked attempts in a short time runs a command, usually a screen lock.", path: []string{"violation_tracking"}, fields: []field{
 			{key: "max_violations", label: "Threshold", kind: kInt, help: "Violations that trigger the command."},

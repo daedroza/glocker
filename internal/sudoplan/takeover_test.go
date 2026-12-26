@@ -421,3 +421,80 @@ func TestStatusReasonRoundTrip(t *testing.T) {
 		t.Fatalf("expected cleared reason, got %q", got)
 	}
 }
+
+func TestRestoreKeepsDropInWhenFallbackWriteFails(t *testing.T) {
+	s := fakeSystem(t, debianRelease,
+		"root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\nalice  ALL=(ALL) NOPASSWD:ALL # GLOCKER-MANAGED\n",
+		"sudo:x:27:\n", nil)
+	p := plan(t, "debian")
+	a, err := Survey(s, p, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+		t.Fatal(err)
+	}
+	origRun := s.Run
+	s.Run = func(name string, args ...string) error {
+		if name == "visudo" && len(args) >= 3 && strings.Contains(args[2], "glocker-restored-") {
+			return errors.New("visudo rejected fallback")
+		}
+		return origRun(name, args...)
+	}
+	if err := Restore(s); err == nil {
+		t.Fatal("expected Restore error when fallback write fails")
+	}
+	if _, err := os.Stat(s.dropIn()); err != nil {
+		t.Fatalf("drop-in must be kept when fallback write fails: %v", err)
+	}
+	if !Active(s) {
+		t.Fatal("takeover record must stay present for retry")
+	}
+}
+
+func TestTakeoverRerunDedupsAndKeepsExistingOnFailure(t *testing.T) {
+	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
+		"sudo:x:27:alice\n", map[string]string{"90-local": "alice ALL=(ALL) ALL\n"})
+	p := plan(t, "ubuntu")
+	a, err := Survey(s, p, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-run with a new failing group action: existing takeover must survive.
+	origRun := s.Run
+	s.Run = func(name string, args ...string) error {
+		if name == "gpasswd" && len(args) >= 3 && args[0] == "-d" && args[2] == "bogus" {
+			return errors.New("boom")
+		}
+		return origRun(name, args...)
+	}
+	if err := Takeover(s, p, "alice", "alice ALL=(ALL) NOPASSWD:ALL", Actions{Groups: []string{"bogus"}}); err == nil {
+		t.Fatal("expected re-run error")
+	}
+	if !Active(s) {
+		t.Fatal("existing takeover record was torn down on re-run failure")
+	}
+	if got := read(t, s.dropIn()); !strings.Contains(got, "alice ALL=(ALL) ALL # GLOCKER-MANAGED\n") {
+		t.Fatalf("previous drop-in not restored: %q", got)
+	}
+
+	// Re-run with already-recorded entries: slices must not duplicate.
+	s.Run = origRun
+	if err := os.WriteFile(filepath.Join(s.SudoersDir, "90-local"), []byte("alice ALL=(ALL) ALL\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", Actions{Groups: []string{"sudo"}, Files: []string{"90-local"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := loadRecord(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.RemovedGroups) != 1 || len(rec.MovedFiles) != 1 {
+		t.Fatalf("record duplicated entries: groups=%v files=%v", rec.RemovedGroups, rec.MovedFiles)
+	}
+}

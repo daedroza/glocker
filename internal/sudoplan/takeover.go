@@ -160,22 +160,57 @@ func Survey(s System, p Plan, user string) (Actions, error) {
 // drop-in first (so sudo never goes away mid-way), then applies a, recording
 // each step. If any other path survives, everything is rolled back.
 func Takeover(s System, p Plan, user, line string, a Actions) error {
+	prevDropIn, prevErr := os.ReadFile(s.dropIn())
+	hadDropIn := prevErr == nil
 	if err := WriteLine(s, line); err != nil {
 		return err
 	}
 	rec, err := loadRecord(s)
+	hadRecord := true
 	if errors.Is(err, os.ErrNotExist) {
+		hadRecord = false
 		rec = Record{User: user, Plan: p.Name, Fallback: NeedsFallback(s, a)}
 	} else if err != nil {
 		return err
 	}
+	origRec := rec
 	if err := saveRecord(s, rec); err != nil {
 		return err
 	}
 
+	var addedGroups, movedFiles []string
 	fail := func(err error) error {
-		if rerr := Restore(s); rerr != nil {
-			return fmt.Errorf("%w (rollback also failed: %v)", err, rerr)
+		if !hadRecord {
+			if rerr := Restore(s); rerr != nil {
+				return fmt.Errorf("%w (rollback also failed: %v)", err, rerr)
+			}
+			return err
+		}
+		// Re-run on an existing takeover: undo only what this call changed
+		// instead of tearing down the previously active takeover.
+		var rerrs []error
+		for _, f := range movedFiles {
+			if merr := moveFile(filepath.Join(s.movedDir(), f), filepath.Join(s.SudoersDir, f)); merr != nil {
+				rerrs = append(rerrs, merr)
+			}
+		}
+		for _, g := range addedGroups {
+			if gerr := s.Run("gpasswd", "-a", user, g); gerr != nil {
+				rerrs = append(rerrs, gerr)
+			}
+		}
+		if serr := saveRecord(s, origRec); serr != nil {
+			rerrs = append(rerrs, serr)
+		}
+		if hadDropIn {
+			if derr := writeValidated(s, s.dropIn(), string(prevDropIn)); derr != nil {
+				rerrs = append(rerrs, derr)
+			}
+		} else if derr := os.Remove(s.dropIn()); derr != nil && !os.IsNotExist(derr) {
+			rerrs = append(rerrs, derr)
+		}
+		if len(rerrs) > 0 {
+			return fmt.Errorf("%w (partial rollback failed: %v)", err, errors.Join(rerrs...))
 		}
 		return err
 	}
@@ -183,7 +218,10 @@ func Takeover(s System, p Plan, user, line string, a Actions) error {
 		if err := s.Run("gpasswd", "-d", user, g); err != nil {
 			return fail(err)
 		}
-		rec.RemovedGroups = append(rec.RemovedGroups, g)
+		addedGroups = append(addedGroups, g)
+		if !slices.Contains(rec.RemovedGroups, g) {
+			rec.RemovedGroups = append(rec.RemovedGroups, g)
+		}
 		if err := saveRecord(s, rec); err != nil {
 			return fail(err)
 		}
@@ -197,7 +235,10 @@ func Takeover(s System, p Plan, user, line string, a Actions) error {
 		if err := moveFile(filepath.Join(s.SudoersDir, f), filepath.Join(s.movedDir(), f)); err != nil {
 			return fail(err)
 		}
-		rec.MovedFiles = append(rec.MovedFiles, f)
+		movedFiles = append(movedFiles, f)
+		if !slices.Contains(rec.MovedFiles, f) {
+			rec.MovedFiles = append(rec.MovedFiles, f)
+		}
 		if err := saveRecord(s, rec); err != nil {
 			return fail(err)
 		}
@@ -247,16 +288,18 @@ func Restore(s System) error {
 			errs = append(errs, err)
 		}
 	}
-	// Do not remove our drop-in if restoring admin group membership failed and
-	// no fallback sudoers file is written, or the user could lose sudo access.
-	if !groupFailed || rec.Fallback {
-		if err := os.Remove(s.dropIn()); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, err)
-		}
-	}
+	fallbackFailed := false
 	if rec.Fallback {
 		if err := writeValidated(s, FallbackFile(s, rec.User), rec.User+" ALL=(ALL) ALL\n"); err != nil {
+			fallbackFailed = true
 			errs = append(errs, fmt.Errorf("leaving password sudo for %s: %w", rec.User, err))
+		}
+	}
+	// Do not remove our drop-in if restoring sudo access failed (group restore
+	// failed with no fallback, or fallback write failed) so the user keeps sudo.
+	if !fallbackFailed && (!groupFailed || rec.Fallback) {
+		if err := os.Remove(s.dropIn()); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {

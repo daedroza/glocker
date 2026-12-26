@@ -88,8 +88,13 @@ func TakeOverSudo(cfg *config.Config) string {
 			cfg.User, sudoplan.FallbackFile(sys, cfg.User))
 	}
 	if term.IsTerminal(int(os.Stdin.Fd())) && !confirm("Proceed? [Y/n] ") {
-		const reason = "takeover declined"
-		log.Println("Skipped — sudo takeover declined (focus.sudoers remains set).")
+		reason := "takeover declined"
+		if sudoplan.Active(sys) {
+			if rec, rerr := sudoplan.LoadRecord(sys); rerr == nil && rec.User != cfg.User {
+				reason = fmt.Sprintf("takeover declined (existing takeover for %s remains active)", rec.User)
+			}
+		}
+		log.Printf("Skipped — %s (focus.sudoers remains set).", reason)
 		_ = sudoplan.SaveStatusReason(sys, reason)
 		return reason
 	}
