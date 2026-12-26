@@ -177,6 +177,47 @@ func TestIsHostBlocked_HonorsTempUnblock(t *testing.T) {
 	}
 }
 
+func TestIsHostBlocked_SubdomainOverridesCachedParent(t *testing.T) {
+	dir := t.TempDir()
+	// sub.parent.example has a window on the wrong day (not blocked right now),
+	// while sub.neg.example is always blocked despite neg.example being cached nil.
+	wrongDay := time.Now().AddDate(0, 0, 1).Weekday().String()[:3]
+	origLoad := loadConfigFn
+	origFocus := state.FocusStatePath
+	loadConfigFn = func() (*config.Config, error) {
+		return &config.Config{
+			Focus: config.FocusConfig{Domains: true},
+			Domains: config.DomainsConfig{List: []config.Domain{
+				{Name: "parent.example"},
+				{Name: "sub.parent.example", BlockWindows: []config.TimeWindow{{Start: "00:00", End: "23:59", Days: []string{wrongDay}}}},
+				{Name: "sub.neg.example"},
+			}},
+		}, nil
+	}
+	state.FocusStatePath = dir + "/focus.json"
+	if _, err := state.StartFocus(time.Now(), time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	ClearDomainCache()
+	domainCache.mu.Lock()
+	domainCache.domains["parent.example"] = &config.Domain{Name: "parent.example"}
+	domainCache.domains["neg.example"] = nil
+	domainCache.mu.Unlock()
+	t.Cleanup(func() {
+		loadConfigFn = origLoad
+		state.FocusStatePath = origFocus
+		_ = state.ClearFocus()
+		ClearDomainCache()
+	})
+
+	if blocked, matched := isHostBlocked("sub.parent.example"); blocked {
+		t.Errorf("sub.parent.example = blocked (%q), want allowed via more-specific subdomain rule", matched)
+	}
+	if blocked, matched := isHostBlocked("sub.neg.example"); !blocked || matched != "sub.neg.example" {
+		t.Errorf("sub.neg.example = (%v, %q), want (true, sub.neg.example)", blocked, matched)
+	}
+}
+
 func TestHandleReportRequest(t *testing.T) {
 	// Create temporary log file
 	tmpFile, err := os.CreateTemp("", "glocker-reports-*.log")

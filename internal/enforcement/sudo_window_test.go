@@ -41,6 +41,12 @@ func TestIsSudoersAllowed_FollowsFocusState(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(base.Add(15*time.Minute), true)  // paused
+	// Wake past PauseEndsAt without having reconciled at 23:25 shifts remaining
+	// focus time forward from wake, so sudo stays blocked.
+	check(base.Add(75*time.Minute), false)
+	// When the daemon reconciles right at PauseEndsAt (23:25), focus resumes
+	// with 50m remaining and expires at 00:15.
+	state.ReconcileFocus(base.Add(25 * time.Minute))
 	check(base.Add(25*time.Minute), false) // auto-resumed
 	check(base.Add(75*time.Minute), true)  // expired (1h15m after start due to 15m pause)
 }

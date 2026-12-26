@@ -168,3 +168,32 @@ func TestUpcomingProgramExtensionLapsing(t *testing.T) {
 		t.Errorf("unexpected change: %+v", c)
 	}
 }
+
+func TestUpcomingPausedFocusReportsResume(t *testing.T) {
+	orig := state.FocusStatePath
+	state.FocusStatePath = t.TempDir() + "/focus.json"
+	t.Cleanup(func() {
+		state.FocusStatePath = orig
+		_ = state.ClearFocus()
+	})
+	if _, err := state.StartFocus(base.Add(-time.Hour), 2*time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := state.PauseFocus(base, 10*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Focus: config.FocusConfig{Domains: true}}
+	got := Upcoming(cfg, base, DefaultHorizon)
+	if len(got) != 1 {
+		t.Fatalf("want 1 resume change, got %d (%+v)", len(got), got)
+	}
+	c := got[0]
+	if c.Kind != KindFocus || c.Verb() != "resume" || c.Label() != "focus" {
+		t.Errorf("unexpected change: %+v (%s %s)", c, c.Verb(), c.Label())
+	}
+	if !c.At.Equal(paused.PauseEndsAt) {
+		t.Errorf("At = %v, want %v", c.At, paused.PauseEndsAt)
+	}
+}

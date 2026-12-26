@@ -3,6 +3,7 @@ package enforcement
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log"
 	"os"
 	"slices"
@@ -77,6 +78,7 @@ func InitialEnforcement(cfg *config.Config) {
 	state.ReconcileFocus(now)
 
 	domainsActive := cfg.Focus.Domains && state.FocusActiveAt(now)
+	lastDomainsActive := domainsActive
 	var timeWindowState map[string]bool
 	if domainsActive {
 		// Cache the list of domains with time windows (small list, typically <10)
@@ -109,6 +111,8 @@ func InitialEnforcement(cfg *config.Config) {
 		// Build and write hosts file
 		if err := UpdateHosts(cfg, blockedDomains, false); err != nil {
 			log.Printf("ERROR updating hosts: %v", err)
+			// Leave lastDomainsActive false so the next EnforcementCheck retries.
+			lastDomainsActive = false
 		} else {
 			// Store the expected hash of the hosts file
 			if hash, err := computeFileChecksum(cfg.Domains.HostsPath); err == nil {
@@ -135,6 +139,8 @@ func InitialEnforcement(cfg *config.Config) {
 		// domain blocking was turned off between restarts.
 		if err := CleanupHostsFile(cfg); err != nil {
 			log.Printf("ERROR cleaning hosts file while domains are disabled: %v", err)
+			// Leave lastDomainsActive true so the next EnforcementCheck retries cleanup.
+			lastDomainsActive = true
 		}
 		enforcementState.mu.Lock()
 		enforcementState.timeWindowDomains = nil
@@ -151,11 +157,19 @@ func InitialEnforcement(cfg *config.Config) {
 	// Update sudoers
 	sudoersLocked := false
 	if cfg.Focus.Sudoers {
-		if err := UpdateSudoers(cfg, now, false, false); err != nil {
+		wantLocked := !IsSudoAllowed(cfg, now)
+		if err := UpdateSudoers(cfg, now, false, IsSudoForceLocked()); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
+			if errors.Is(err, sudoplan.ErrNotTakenOver) {
+				sudoersLocked = wantLocked
+			} else {
+				// Flip latched state so the next EnforcementCheck retries.
+				sudoersLocked = !wantLocked
+			}
+		} else {
+			sudoersLocked = wantLocked
 		}
-		sudoersLocked = !IsSudoAllowed(cfg, now)
-	} else {
+	} else if !IsSudoForceLocked() {
 		// Reconcile downward: if sudo was taken over earlier and sudoers control
 		// is now disabled, restore the allowed line so sudo isn't left stranded.
 		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
@@ -174,7 +188,7 @@ func InitialEnforcement(cfg *config.Config) {
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = tempUnblockCount
 	enforcementState.lastSudoersLocked = sudoersLocked
-	enforcementState.lastDomainsActive = domainsActive
+	enforcementState.lastDomainsActive = lastDomainsActive
 	enforcementState.lastEnforcement = now
 	enforcementState.mu.Unlock()
 
@@ -204,6 +218,7 @@ func EnforcementCheck(cfg *config.Config) {
 	expectedHostsHash := enforcementState.expectedHostsHash
 	enforcementState.mu.RUnlock()
 
+	cleanupFailed := false
 	currentTempUnblocks := len(state.GetTempUnblocks())
 	if domainsActive {
 		if !lastDomainsActive {
@@ -252,6 +267,7 @@ func EnforcementCheck(cfg *config.Config) {
 	} else if expectedHostsHash != "" || lastDomainsActive {
 		if err := CleanupHostsFile(cfg); err != nil {
 			log.Printf("ERROR cleaning hosts file while domains are inactive: %v", err)
+			cleanupFailed = true
 		} else {
 			enforcementState.mu.Lock()
 			enforcementState.timeWindowDomains = nil
@@ -272,6 +288,7 @@ func EnforcementCheck(cfg *config.Config) {
 	}
 
 	// Apply updates if needed
+	hostsUpdateFailed := false
 	if hostsNeedsUpdate {
 		log.Printf("Hosts update needed: %s", reason)
 
@@ -279,6 +296,7 @@ func EnforcementCheck(cfg *config.Config) {
 		freshCfg, err := config.LoadConfig()
 		if err != nil {
 			log.Printf("ERROR: Failed to reload config for hosts update: %v", err)
+			hostsUpdateFailed = true
 		} else {
 			mergeRuntimeDomains(freshCfg) // re-apply in-memory `-block` additions
 			// Refresh cached time-window domains when activating from idle/pause.
@@ -306,6 +324,7 @@ func EnforcementCheck(cfg *config.Config) {
 			if freshCfg.Focus.Domains && state.FocusActiveAt(now) {
 				if err := UpdateHosts(freshCfg, blockedDomains, false); err != nil {
 					log.Printf("ERROR updating hosts: %v", err)
+					hostsUpdateFailed = true
 				} else {
 					// Update stored hash
 					if hash, err := computeFileChecksum(freshCfg.Domains.HostsPath); err == nil {
@@ -321,10 +340,14 @@ func EnforcementCheck(cfg *config.Config) {
 		}
 	}
 
+	sudoersUpdateFailed := false
 	if sudoersNeedsUpdate {
 		log.Printf("Sudoers update needed: lock state changed")
 		if err := UpdateSudoers(cfg, now, false, false); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
+			if !errors.Is(err, sudoplan.ErrNotTakenOver) {
+				sudoersUpdateFailed = true
+			}
 		} else if IsSudoAllowed(cfg, now) {
 			SetSudoForceLocked(false)
 		}
@@ -332,18 +355,31 @@ func EnforcementCheck(cfg *config.Config) {
 
 	// Build time window state BEFORE acquiring lock to avoid deadlock
 	var timeWindowState map[string]bool
-	if domainsActive {
+	nextTempUnblockCount := currentTempUnblocks
+	nextLastDomainsActive := domainsActive
+	if hostsUpdateFailed {
+		// Leave state unlatched so the next tick retries the failed hosts apply.
+		timeWindowState = lastTimeWindowState
+		nextTempUnblockCount = lastTempUnblockCount
+		nextLastDomainsActive = false
+	} else if cleanupFailed {
+		timeWindowState = make(map[string]bool)
+		nextLastDomainsActive = true
+	} else if domainsActive {
 		timeWindowState = buildTimeWindowState(now)
 	} else {
 		timeWindowState = make(map[string]bool)
 	}
-	sudoersLocked := cfg.Focus.Sudoers && !IsSudoAllowed(cfg, now)
+	sudoersLocked := lastSudoersLocked
+	if cfg.Focus.Sudoers && !sudoersUpdateFailed {
+		sudoersLocked = !IsSudoAllowed(cfg, now)
+	}
 
 	// Update state
 	enforcementState.mu.Lock()
 	enforcementState.lastTimeWindowState = timeWindowState
-	enforcementState.lastTempUnblockCount = currentTempUnblocks
-	enforcementState.lastDomainsActive = domainsActive
+	enforcementState.lastTempUnblockCount = nextTempUnblockCount
+	enforcementState.lastDomainsActive = nextLastDomainsActive
 	if cfg.Focus.Sudoers {
 		enforcementState.lastSudoersLocked = sudoersLocked
 	}

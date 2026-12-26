@@ -95,6 +95,8 @@ func HandleWebTrackingRequest(cfg *config.Config, w http.ResponseWriter, r *http
 	}
 }
 
+var loadConfigFn = config.LoadConfig
+
 // isHostBlocked checks if a host is blocked using a lazy-loaded cache.
 // First access loads from config and caches result. Subsequent accesses are instant.
 // Returns (isBlocked, matchedDomain).
@@ -116,34 +118,41 @@ func isHostBlocked(host string) (bool, string) {
 		domainsToCheck = append(domainsToCheck, parentDomain)
 	}
 
-	// Check cache first (fast path)
+	// Check cache first (fast path). Only trust a cached match once every more
+	// specific candidate before it is already cached as a miss (nil), so a
+	// cached parent rule never shadows an uncached subdomain rule.
 	now := time.Now()
+	allCachedNil := true
 	domainCache.mu.RLock()
 	for _, checkDomain := range domainsToCheck {
-		if domainConfig, exists := domainCache.domains[checkDomain]; exists {
+		domainConfig, exists := domainCache.domains[checkDomain]
+		if !exists {
+			allCachedNil = false
+			break
+		}
+		if domainConfig != nil {
 			domainCache.mu.RUnlock()
-			if domainConfig != nil {
-				if domainConfig.Unblockable && enforcement.IsTempUnblocked(checkDomain, now) {
-					return false, ""
-				}
-				if len(domainConfig.BlockWindows) == 0 || utils.InAnyWindow(domainConfig.BlockWindows, now) {
-					// Domain is blocked and cached
-					slog.Debug("Cache hit: domain is blocked", "host", host, "matched", checkDomain)
-					return true, checkDomain
-				}
+			if domainConfig.Unblockable && enforcement.IsTempUnblocked(checkDomain, now) {
 				return false, ""
 			}
-			// Domain was checked before and is not in config
-			slog.Debug("Cache hit: domain not blocked", "host", host)
+			if len(domainConfig.BlockWindows) == 0 || utils.InAnyWindow(domainConfig.BlockWindows, now) {
+				// Domain is blocked and cached
+				slog.Debug("Cache hit: domain is blocked", "host", host, "matched", checkDomain)
+				return true, checkDomain
+			}
 			return false, ""
 		}
 	}
 	domainCache.mu.RUnlock()
+	if allCachedNil {
+		slog.Debug("Cache hit: domain not blocked", "host", host)
+		return false, ""
+	}
 
 	// Cache miss - need to load from config (slow path, only happens once per domain)
 	slog.Debug("Cache miss: loading domain from config", "host", host)
 
-	freshCfg, err := config.LoadConfig()
+	freshCfg, err := loadConfigFn()
 	if err != nil {
 		log.Printf("Failed to load config for domain check: %v", err)
 		return false, ""
@@ -444,7 +453,7 @@ func GetBlockingReason(cfg *config.Config, domain string, now time.Time) string 
 			found = true
 		} else {
 			// Not cached, load from disk
-			freshCfg, err := config.LoadConfig()
+			freshCfg, err := loadConfigFn()
 			if err != nil {
 				log.Printf("Failed to reload config for blocking reason: %v", err)
 				return "blocked by glocker"

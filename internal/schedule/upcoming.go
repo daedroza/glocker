@@ -33,13 +33,14 @@ const (
 	KindDomain Kind = iota
 	KindProgram
 	KindSudo
+	KindFocus
 )
 
 // Change is one enforcement decision tightening at a known time.
 type Change struct {
 	At   time.Time
 	Kind Kind
-	Name string // domain or program; empty for sudo
+	Name string // domain or program; empty for sudo or focus
 }
 
 // Verb describes the change in one word, from the user's point of view.
@@ -49,6 +50,8 @@ func (c Change) Verb() string {
 		return "kill"
 	case KindSudo:
 		return "lock"
+	case KindFocus:
+		return "resume"
 	default:
 		return "block"
 	}
@@ -56,10 +59,14 @@ func (c Change) Verb() string {
 
 // Label is the thing being changed, for display.
 func (c Change) Label() string {
-	if c.Kind == KindSudo {
+	switch c.Kind {
+	case KindSudo:
 		return "sudo"
+	case KindFocus:
+		return "focus"
+	default:
+		return c.Name
 	}
-	return c.Name
 }
 
 // Upcoming returns every enforcement restriction that STARTS within horizon of
@@ -78,6 +85,12 @@ func Upcoming(cfg *config.Config, now time.Time, horizon time.Duration) []Change
 	var changes []Change
 
 	focusActive := state.FocusActiveAt(now)
+	if !focusActive {
+		if f := state.GetFocus(); f.Mode == state.FocusPaused && !f.PauseEndsAt.IsZero() &&
+			f.PauseEndsAt.After(now) && !f.PauseEndsAt.After(now.Add(horizon)) {
+			changes = append(changes, Change{At: f.PauseEndsAt, Kind: KindFocus})
+		}
+	}
 	if cfg.Focus.Domains && focusActive {
 		for _, d := range cfg.Domains.List {
 			// Permanently blocked and not unblockable: no flip is possible.

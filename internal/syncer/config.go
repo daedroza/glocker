@@ -15,6 +15,7 @@ import (
 
 	"glocker/internal/config"
 	"glocker/internal/e2e"
+	"glocker/internal/state"
 )
 
 // This file is the agent side of config sync: it builds a small, curated subset
@@ -182,6 +183,7 @@ func buildConfigSnapshot(cfg *config.Config) cfgSnapshot {
 	// Forbidden programs, bucketed the same way as `glocker -info`.
 	var alwaysKilled []string
 	var windowed []cfgProgram
+	state.ProgramsMu.RLock()
 	for _, p := range cfg.Programs.List {
 		if len(p.KillWindows) == 0 && len(p.AllowWindows) == 0 {
 			alwaysKilled = append(alwaysKilled, p.Name)
@@ -194,6 +196,7 @@ func buildConfigSnapshot(cfg *config.Config) cfgSnapshot {
 			})
 		}
 	}
+	state.ProgramsMu.RUnlock()
 
 	return cfgSnapshot{
 		Services: cfgServices{

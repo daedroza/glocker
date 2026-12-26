@@ -462,3 +462,49 @@ func TestInitialEnforcement_CleansHostsWhenDomainsDisabled(t *testing.T) {
 		t.Errorf("expected blockedCount 0 when disabled, got %d", blockedCount)
 	}
 }
+
+func TestInitialEnforcement_RetriesAfterHostsErrors(t *testing.T) {
+	origFocus := state.FocusStatePath
+	origBackup := config.HostsBackupPath
+	dir := t.TempDir()
+	state.FocusStatePath = filepath.Join(dir, "focus.json")
+	config.HostsBackupPath = filepath.Join(dir, "hosts.orig")
+	t.Cleanup(func() {
+		state.FocusStatePath = origFocus
+		config.HostsBackupPath = origBackup
+		_ = state.ClearFocus()
+	})
+
+	// Using a directory path forces UpdateHosts / CleanupHostsFile to fail.
+	badHosts := filepath.Join(dir, "hosts-dir")
+	if err := os.Mkdir(badHosts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := state.StartFocus(time.Now(), time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Focus: config.FocusConfig{Domains: true},
+		Domains: config.DomainsConfig{
+			HostsPath: badHosts,
+			List:      []config.Domain{{Name: "youtube.com"}},
+		},
+	}
+	InitialEnforcement(cfg)
+	enforcementState.mu.RLock()
+	gotActive := enforcementState.lastDomainsActive
+	enforcementState.mu.RUnlock()
+	if gotActive {
+		t.Errorf("lastDomainsActive = true after UpdateHosts failure, want false so check retries")
+	}
+
+	cfg.Focus.Domains = false
+	InitialEnforcement(cfg)
+	enforcementState.mu.RLock()
+	gotActive = enforcementState.lastDomainsActive
+	enforcementState.mu.RUnlock()
+	if !gotActive {
+		t.Errorf("lastDomainsActive = false after CleanupHostsFile failure, want true so check retries")
+	}
+}

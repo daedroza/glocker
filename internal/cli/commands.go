@@ -671,9 +671,13 @@ func ProcessBlockRequest(cfg *config.Config, hostsStr string) {
 	// entries before we kill browsers — they re-resolve against the updated file.
 	enforcement.ForceEnforcement(cfg)
 
-	// Kill configured programs (typically browsers) so their internal DNS caches
-	// are dropped and the freshly blocked domains take effect immediately.
-	monitoring.KillOnBlock(cfg)
+	// Kill configured programs (typically browsers) only when blocking is live,
+	// so their internal DNS caches drop and the new blocks take effect right away.
+	if cfg.Focus.Domains && state.FocusActiveAt(time.Now()) {
+		monitoring.KillOnBlock(cfg)
+	} else {
+		log.Printf("Queued in memory for next active focus session with domains enabled")
+	}
 }
 
 // ProcessBlockAppRequest adds programs to the forbidden-programs list so they
@@ -728,15 +732,14 @@ func ProcessBlockAppRequest(cfg *config.Config, programsStr string) {
 	// this list is display-only, mirroring runtime -block domains).
 	enforcement.AddRuntimePrograms(added)
 
-	// If the monitor goroutine was never started (feature disabled), the new
-	// entries won't actually be killed until the service restarts with it on.
-	if !cfg.Focus.Programs {
-		log.Printf("WARNING: forbidden_programs is disabled — added programs will not be killed until it is enabled and the service restarts")
+	// Only kill matching processes immediately while program blocking is live.
+	// Outside active focus (or when focus.programs is off), keep the additions in
+	// memory so they take effect on the next active focus session.
+	if cfg.Focus.Programs && state.FocusActiveAt(time.Now()) {
+		monitoring.KillForbiddenNow(cfg, validNames)
+	} else {
+		log.Printf("Queued %d program(s) in memory for next active focus session", len(added))
 	}
-
-	// Kill any matching processes right away rather than waiting for the next
-	// monitor tick, so the block feels immediate.
-	monitoring.KillForbiddenNow(cfg, validNames)
 }
 
 // ProcessExtendRequest grants a one-hour runtime extension for a forbidden

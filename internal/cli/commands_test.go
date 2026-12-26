@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -758,5 +760,36 @@ func TestGetStatusResponse_DomainsDisabledAndForcedLockWhenSudoDisabled(t *testi
 	}
 	if !strings.Contains(got, "forced by -lock") {
 		t.Errorf("expected 'forced by -lock' when sudoers disabled but force-locked, got:\n%s", got)
+	}
+}
+
+func TestProcessBlockAppRequest_QueuesWithoutKillingWhenIdle(t *testing.T) {
+	origFocus := state.FocusStatePath
+	state.FocusStatePath = filepath.Join(t.TempDir(), "focus.json")
+	_ = state.ClearFocus()
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() {
+		log.SetOutput(origOut)
+		state.FocusStatePath = origFocus
+		_ = state.ClearFocus()
+	})
+
+	cfg := &config.Config{Focus: config.FocusConfig{Programs: false}}
+	ProcessBlockAppRequest(cfg, "queued-idle-test-app")
+
+	state.ProgramsMu.RLock()
+	found := len(cfg.Programs.List) == 1 && cfg.Programs.List[0].Name == "queued-idle-test-app"
+	state.ProgramsMu.RUnlock()
+	if !found {
+		t.Fatalf("expected queued-idle-test-app in cfg.Programs.List, got %+v", cfg.Programs.List)
+	}
+	logs := buf.String()
+	if strings.Contains(logs, "forbidden_programs is disabled") {
+		t.Errorf("unexpected stale warning in logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "Queued 1 program(s) in memory") {
+		t.Errorf("expected queued message in logs:\n%s", logs)
 	}
 }
