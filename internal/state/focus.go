@@ -155,46 +155,130 @@ func ClearFocus() error {
 	return nil
 }
 
-// StartFocus starts a new focus session (timed or permanent).
+// clearFocusLocked removes the state file and resets in-memory focus state.
+// Caller must hold focusMu.Lock().
+func clearFocusLocked() error {
+	if err := os.Remove(FocusStatePath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove focus state: %w", err)
+	}
+	focusState = FocusState{Mode: FocusIdle}
+	return nil
+}
+
+// setFocusLocked persists s and updates in-memory focus state.
+// Caller must hold focusMu.Lock().
+func setFocusLocked(s FocusState) error {
+	if s.Mode == "" || s.Mode == FocusIdle {
+		return clearFocusLocked()
+	}
+	s.StartedAt = stripMono(s.StartedAt)
+	s.EndsAt = stripMono(s.EndsAt)
+	s.PausedAt = stripMono(s.PausedAt)
+	s.PauseEndsAt = stripMono(s.PauseEndsAt)
+	if err := saveFocusLockedFile(s); err != nil {
+		return err
+	}
+	focusState = s
+	return nil
+}
+
+// reconcileFocusLocked advances any elapsed pause or expiry boundary at now.
+// Caller must hold focusMu.Lock().
+func reconcileFocusLocked(now time.Time) (FocusState, bool) {
+	if focusState.Mode == "" || focusState.Mode == FocusIdle {
+		focusState = FocusState{Mode: FocusIdle}
+		return focusState, false
+	}
+	cur := focusState
+	switch cur.Mode {
+	case FocusPaused:
+		if !cur.PauseEndsAt.IsZero() && now.Unix() >= cur.PauseEndsAt.Unix() {
+			next := FocusState{
+				Mode:      FocusActive,
+				Permanent: cur.Permanent,
+				StartedAt: cur.StartedAt,
+			}
+			if !cur.Permanent {
+				if cur.PausedRemaining <= 0 {
+					_ = clearFocusLocked()
+					return FocusState{Mode: FocusIdle}, true
+				}
+				next.EndsAt = now.Add(cur.PausedRemaining).Round(0)
+			}
+			_ = setFocusLocked(next)
+			return next, true
+		}
+	case FocusActive:
+		if !cur.Permanent && !cur.EndsAt.IsZero() && now.Unix() >= cur.EndsAt.Unix() {
+			_ = clearFocusLocked()
+			return FocusState{Mode: FocusIdle}, true
+		}
+	}
+	return cur, false
+}
+
+// StartFocus atomically reconciles existing state and starts a new focus
+// session (timed or permanent) if none is currently active or paused.
 func StartFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, error) {
 	now = now.Round(0)
+	if !permanent && dur <= 0 {
+		return FocusState{}, fmt.Errorf("duration must be positive for a timed focus session")
+	}
+
+	focusMu.Lock()
+	cur, _ := reconcileFocusLocked(now)
+	if cur.Mode == FocusActive {
+		focusMu.Unlock()
+		return FocusState{}, fmt.Errorf("focus session is already active (use -pause first)")
+	}
+	if cur.Mode == FocusPaused {
+		focusMu.Unlock()
+		return FocusState{}, fmt.Errorf("focus session is paused (use -resume or -pause permanent)")
+	}
 	s := FocusState{
 		Mode:      FocusActive,
 		Permanent: permanent,
 		StartedAt: now,
 	}
 	if !permanent {
-		if dur <= 0 {
-			return FocusState{}, fmt.Errorf("duration must be positive for a timed focus session")
-		}
 		s.EndsAt = now.Add(dur).Round(0)
 	}
-	if err := SetFocus(s); err != nil {
+	if err := setFocusLocked(s); err != nil {
+		focusMu.Unlock()
 		return FocusState{}, err
 	}
+	focusMu.Unlock()
 	NotifyFocusChanged()
 	return s, nil
 }
 
-// PauseFocus either stops focus completely (permanent=true) or temporarily
-// pauses an active session and freezes its remaining duration.
+// PauseFocus atomically reconciles existing state and either stops focus
+// completely (permanent=true) or pauses an active session and freezes its
+// remaining duration.
 func PauseFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, error) {
 	now = now.Round(0)
-	cur := GetFocus()
+
+	focusMu.Lock()
+	cur, _ := reconcileFocusLocked(now)
 	if cur.Mode == FocusIdle {
+		focusMu.Unlock()
 		return FocusState{}, fmt.Errorf("no focus session is active")
 	}
 	if permanent {
-		if err := ClearFocus(); err != nil {
+		if err := clearFocusLocked(); err != nil {
+			focusMu.Unlock()
 			return FocusState{}, err
 		}
+		focusMu.Unlock()
 		NotifyFocusChanged()
 		return FocusState{Mode: FocusIdle}, nil
 	}
 	if cur.Mode == FocusPaused {
+		focusMu.Unlock()
 		return FocusState{}, fmt.Errorf("focus session is already paused")
 	}
 	if dur <= 0 {
+		focusMu.Unlock()
 		return FocusState{}, fmt.Errorf("pause duration must be positive")
 	}
 	next := FocusState{
@@ -207,25 +291,31 @@ func PauseFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, e
 	if !cur.Permanent {
 		rem := cur.EndsAt.Sub(now)
 		if rem <= 0 {
-			_ = ClearFocus()
+			_ = clearFocusLocked()
+			focusMu.Unlock()
 			NotifyFocusChanged()
 			return FocusState{}, fmt.Errorf("focus session has already expired")
 		}
 		next.PausedRemaining = rem
 	}
-	if err := SetFocus(next); err != nil {
+	if err := setFocusLocked(next); err != nil {
+		focusMu.Unlock()
 		return FocusState{}, err
 	}
+	focusMu.Unlock()
 	NotifyFocusChanged()
 	return next, nil
 }
 
-// ResumeFocus ends a timed pause early, shifting EndsAt forward only by the
-// actual time spent paused.
+// ResumeFocus atomically reconciles existing state and ends a timed pause
+// early, shifting EndsAt forward only by the actual time spent paused.
 func ResumeFocus(now time.Time) (FocusState, error) {
 	now = now.Round(0)
-	cur := GetFocus()
+
+	focusMu.Lock()
+	cur, _ := reconcileFocusLocked(now)
 	if cur.Mode != FocusPaused {
+		focusMu.Unlock()
 		return FocusState{}, fmt.Errorf("focus session is not paused")
 	}
 	next := FocusState{
@@ -236,9 +326,11 @@ func ResumeFocus(now time.Time) (FocusState, error) {
 	if !cur.Permanent {
 		next.EndsAt = now.Add(cur.PausedRemaining).Round(0)
 	}
-	if err := SetFocus(next); err != nil {
+	if err := setFocusLocked(next); err != nil {
+		focusMu.Unlock()
 		return FocusState{}, err
 	}
+	focusMu.Unlock()
 	NotifyFocusChanged()
 	return next, nil
 }
@@ -247,38 +339,9 @@ func ResumeFocus(now time.Time) (FocusState, error) {
 // Returns the resulting state and whether a transition occurred.
 func ReconcileFocus(now time.Time) (FocusState, bool) {
 	now = now.Round(0)
-	focusMu.RLock()
-	cur := focusState
-	focusMu.RUnlock()
-
-	if cur.Mode == "" || cur.Mode == FocusIdle {
-		return FocusState{Mode: FocusIdle}, false
-	}
-	switch cur.Mode {
-	case FocusPaused:
-		if !cur.PauseEndsAt.IsZero() && now.Unix() >= cur.PauseEndsAt.Unix() {
-			next := FocusState{
-				Mode:      FocusActive,
-				Permanent: cur.Permanent,
-				StartedAt: cur.StartedAt,
-			}
-			if !cur.Permanent {
-				if cur.PausedRemaining <= 0 {
-					_ = ClearFocus()
-					return FocusState{Mode: FocusIdle}, true
-				}
-				next.EndsAt = now.Add(cur.PausedRemaining).Round(0)
-			}
-			_ = SetFocus(next)
-			return next, true
-		}
-	case FocusActive:
-		if !cur.Permanent && !cur.EndsAt.IsZero() && now.Unix() >= cur.EndsAt.Unix() {
-			_ = ClearFocus()
-			return FocusState{Mode: FocusIdle}, true
-		}
-	}
-	return cur, false
+	focusMu.Lock()
+	defer focusMu.Unlock()
+	return reconcileFocusLocked(now)
 }
 
 // FocusActiveAt reports whether focus blockers should currently be active.

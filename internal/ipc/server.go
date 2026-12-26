@@ -300,16 +300,7 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
 			}
-			now := time.Now()
-			cur, _ := state.ReconcileFocus(now)
-			if cur.Mode == state.FocusActive {
-				conn.Write([]byte("ERROR: focus session is already active (use -pause first)\n"))
-				return
-			} else if cur.Mode == state.FocusPaused {
-				conn.Write([]byte("ERROR: focus session is paused (use -resume or -pause permanent)\n"))
-				return
-			}
-			s, err := state.StartFocus(now, dur, perm)
+			s, err := state.StartFocus(time.Now(), dur, perm)
 			if err != nil {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
@@ -338,9 +329,7 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 			if len(payloadParts) == 2 {
 				note = strings.TrimSpace(payloadParts[1])
 			}
-			now := time.Now()
-			state.ReconcileFocus(now)
-			s, err := state.PauseFocus(now, dur, perm)
+			s, err := state.PauseFocus(time.Now(), dur, perm)
 			if err != nil {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return
@@ -353,9 +342,7 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 				conn.Write([]byte(fmt.Sprintf("OK: focus session paused (resumes at %s)\n", s.PauseEndsAt.Format("15:04:05"))))
 			}
 		case "resume":
-			now := time.Now()
-			state.ReconcileFocus(now)
-			s, err := state.ResumeFocus(now)
+			s, err := state.ResumeFocus(time.Now())
 			if err != nil {
 				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 				return

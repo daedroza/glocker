@@ -2,6 +2,8 @@ package state
 
 import (
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -177,5 +179,29 @@ func TestFocusWakePastPauseShiftsRemainingAndSubsecondPreserved(t *testing.T) {
 	}
 	if !got.EndsAt.Equal(wake.Add(500 * time.Millisecond).Round(0)) {
 		t.Fatalf("EndsAt = %v, want %v", got.EndsAt, wake.Add(500*time.Millisecond).Round(0))
+	}
+}
+
+func TestFocusStartAtomicOnlyOneSucceeds(t *testing.T) {
+	setupFocusTest(t)
+	now := time.Now()
+	const workers = 16
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := StartFocus(now, time.Hour, false); err == nil {
+				ok.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if ok.Load() != 1 {
+		t.Fatalf("expected exactly 1 concurrent StartFocus to succeed, got %d", ok.Load())
 	}
 }
