@@ -622,7 +622,7 @@ func RunningAsRoot(real bool) bool {
 
 // legacyImmutablePaths are the files glocker up to v0.3.1 marked `chattr +i`.
 func legacyImmutablePaths(cfg *config.Config) []string {
-	paths := []string{"/etc/hosts", cfg.Domains.HostsPath, config.GlockerConfigFile, config.InstallPath,
+	paths := []string{"/etc/hosts", config.GlockerConfigFile, config.InstallPath,
 		config.GlocklockInstallPath, "/etc/systemd/system/glocker.service"}
 	if confD, err := filepath.Glob(filepath.Join(config.GlockerConfDDir, "*")); err == nil {
 		paths = append(paths, confD...)

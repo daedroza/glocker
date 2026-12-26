@@ -75,7 +75,6 @@ func TestValidateConfig_EmptyDomainName(t *testing.T) {
 func TestValidateConfig_ValidConfig(t *testing.T) {
 	cfg := &Config{
 		Domains: DomainsConfig{
-			HostsPath: "/etc/hosts",
 			List: []Domain{
 				{Name: "example.com"},
 				{Name: "reddit.com"},

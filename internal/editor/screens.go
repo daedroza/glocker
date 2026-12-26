@@ -29,14 +29,6 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-func commas(n int) string {
-	s := strconv.Itoa(n)
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "," + s[i:]
-	}
-	return s
-}
-
 func isToggle(k string) bool { return k == "enter" || k == " " }
 
 func isDelete(k string) bool { return k == "d" || k == "delete" || k == "backspace" }
@@ -114,7 +106,7 @@ func (a *app) domainRows() []row {
 				return nil
 			}})
 	}
-	rows = append(rows, row{label: "+ Add domain", help: "Subdomains are blocked too.", keys: "enter add", act: func(k string) tea.Cmd {
+	rows = append(rows, row{label: "+ Add domain", help: "Subdomains are blocked too (via browser policies).", keys: "enter add", act: func(k string) tea.Cmd {
 		if k != "enter" {
 			return nil
 		}
@@ -123,23 +115,6 @@ func (a *app) domainRows() []row {
 			setFlag(e.Node, "log_blocking", true)
 		})
 	}})
-	if len(a.doc.Packs) > 0 {
-		rows = append(rows, header("Blocklists"))
-	}
-	for _, p := range a.doc.Packs {
-		box := "[ ]"
-		if p.Enabled {
-			box = "[x]"
-		}
-		rows = append(rows, row{label: box + " " + p.Name, value: commas(p.Count) + " domains",
-			help: "Generated list in " + p.Rel + ", blocked during focus.", keys: "space toggle",
-			act: func(k string) tea.Cmd {
-				if isToggle(k) {
-					a.doc.TogglePack(p)
-				}
-				return nil
-			}})
-	}
 	return rows
 }
 

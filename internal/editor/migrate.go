@@ -21,6 +21,52 @@ var migrations = []func(*Doc) error{
 	0: func(*Doc) error { return nil }, // v1 only adds config_version itself
 	1: migrateV1ToV2,
 	2: migrateV2ToV3,
+	3: migrateV3ToV4,
+}
+
+// migrateV3ToV4 retires /etc/hosts blocking and external blocklist packs in
+// favor of managing configured domains via browser policies under focus.domains.
+func migrateV3ToV4(d *Doc) error {
+	root := d.cfg()
+	if root == nil {
+		return nil
+	}
+	if focus := mapGet(root, "focus"); focus != nil {
+		if bp := mapGet(focus, "browser_policies"); bp != nil {
+			if bp.Value == "true" {
+				mapSet(focus, "domains", boolNode(true))
+			}
+			mapDel(focus, "browser_policies")
+		}
+	}
+	if doms := mapGet(root, "domains"); doms != nil {
+		mapDel(doms, "hosts_path")
+		if list := mapGet(doms, "list"); list != nil && list.Kind == yaml.SequenceNode {
+			kept := list.Content[:0]
+			for _, item := range list.Content {
+				if item.Tag == "!include" && isGeneratedPackInclude(item.Value) {
+					continue
+				}
+				kept = append(kept, item)
+			}
+			list.Content = kept
+		}
+	}
+	return nil
+}
+
+func isGeneratedPackInclude(val string) bool {
+	base := val
+	if idx := len(val) - 1; idx >= 0 {
+		for i := idx; i >= 0; i-- {
+			if val[i] == '/' {
+				base = val[i+1:]
+				break
+			}
+		}
+	}
+	return len(base) > len("domains-") && base[:len("domains-")] == "domains-" &&
+		len(base) > len(".yaml") && base[len(base)-len(".yaml"):] == ".yaml"
 }
 
 // migrateV2ToV3 removes retired temp-unblock, program-extension, and weekly

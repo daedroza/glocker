@@ -74,6 +74,9 @@ func (d *firefoxDoc) block() ([]any, bool) {
 func Sync(domains []string) error {
 	var errs []error
 	ffPatterns := firefoxPatterns(domains)
+	if len(ffPatterns) > 1000 {
+		slog.Warn("Firefox WebsiteFilter.Block exceeds 1,000 patterns; consider trimming domains.list", "patterns", len(ffPatterns))
+	}
 	if err := syncFirefoxPolicy(ffPatterns); err != nil {
 		errs = append(errs, err)
 	}

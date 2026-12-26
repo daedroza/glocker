@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"glocker/internal/browserpolicy"
 	"glocker/internal/config"
 	"glocker/internal/state"
 	"glocker/internal/sudoplan"
@@ -19,15 +20,16 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 	if cfg.Focus.Domains && state.FocusActiveAt(now) {
 		blockedDomains := GetDomainsToBlock(cfg, now)
 		slog.Debug("Domains to block determined", "count", len(blockedDomains))
-		slog.Debug("Updating hosts file", "enabled", true)
-		if err := UpdateHosts(cfg, blockedDomains, dryRun); err != nil {
-			log.Printf("ERROR updating hosts: %v", err)
+		if !dryRun {
+			if err := browserpolicy.Sync(blockedDomains); err != nil {
+				log.Printf("ERROR syncing browser policies: %v", err)
+			}
 		}
 	} else {
-		slog.Debug("Hosts file management disabled; cleaning any stale entries")
+		slog.Debug("Domain blocking disabled; removing browser policies")
 		if !dryRun {
-			if err := CleanupHostsFile(cfg); err != nil {
-				log.Printf("ERROR cleaning hosts file: %v", err)
+			if err := browserpolicy.Remove(); err != nil {
+				log.Printf("ERROR removing browser policies: %v", err)
 			}
 		}
 	}

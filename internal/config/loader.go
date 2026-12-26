@@ -69,7 +69,7 @@ func ParseConfig(data []byte, baseDir string) (*Config, error) {
 // of silently losing settings.
 var retiredTopLevelKeys = map[string]string{
 	"enable_hosts":              "focus.domains",
-	"hosts_path":                "domains.hosts_path",
+	"hosts_path":                "removed — domain blocking uses managed browser policies instead of /etc/hosts",
 	"kill_on_block":             "domains.kill_on_block",
 	"unblocking":                "removed — focus mode uses pause instead of temp unblocks",
 	"enable_forbidden_programs": "focus.programs",

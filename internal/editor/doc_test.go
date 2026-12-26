@@ -193,8 +193,8 @@ func TestMigrateStampsVersionOnce(t *testing.T) {
 		t.Fatalf("expected personal include to drop unblockable while keeping comments:\n%s", ch[1].New)
 	}
 	migrated := string(ch[0].New)
-	if !strings.HasPrefix(migrated, "config_version: 3\n") {
-		t.Fatalf("missing config_version: 3 prefix:\n%s", migrated)
+	if !strings.HasPrefix(migrated, "config_version: 4\n") {
+		t.Fatalf("missing config_version: 4 prefix:\n%s", migrated)
 	}
 	if strings.Contains(migrated, "enabled:") || !strings.Contains(migrated, "focus:") {
 		t.Fatalf("expected enabled flags migrated into focus:\n%s", migrated)
@@ -232,7 +232,7 @@ func TestMigrateV1ToV2(t *testing.T) {
 	}
 	cfg, err := config.ParseConfig(ch[0].New, filepath.Dir(p))
 	must(t, err)
-	if cfg.ConfigVersion != 3 || !cfg.Focus.Domains || cfg.Focus.Programs || !cfg.Focus.Sudoers || !cfg.Focus.ViolationTracking {
+	if cfg.ConfigVersion != 4 || !cfg.Focus.Domains || cfg.Focus.Programs || !cfg.Focus.Sudoers || !cfg.Focus.ViolationTracking {
 		t.Fatalf("unexpected migrated focus config: %+v (version %d)", cfg.Focus, cfg.ConfigVersion)
 	}
 	if !cfg.Mindful.Enabled || cfg.Mindful.Lines != 2 {
@@ -303,8 +303,8 @@ sudoers:
 			}
 		}
 	}
-	if !strings.HasPrefix(string(ch[0].New), "config_version: 3\n") {
-		t.Errorf("missing config_version: 3:\n%s", ch[0].New)
+	if !strings.HasPrefix(string(ch[0].New), "config_version: 4\n") {
+		t.Errorf("missing config_version: 4:\n%s", ch[0].New)
 	}
 	must(t, d.Validate())
 }
@@ -366,7 +366,7 @@ sudoers:
 			t.Errorf("still contains %q:\nmain:\n%s\npersonal:\n%s", gone, mainOut, persOut)
 		}
 	}
-	for _, want := range []string{"# keep domain comment", "# keep sudo comment", `{name: "steam"}`} {
+	for _, want := range []string{"# keep sudo comment", `{name: "steam"}`} {
 		if !strings.Contains(mainOut, want) {
 			t.Errorf("main missing %q:\n%s", want, mainOut)
 		}
@@ -377,4 +377,48 @@ sudoers:
 		}
 	}
 	must(t, d.Validate())
+}
+
+func TestMigrateV3ToV4(t *testing.T) {
+	dir := t.TempDir()
+	confD := filepath.Join(dir, "conf.d")
+	must(t, os.MkdirAll(confD, 0o755))
+	must(t, os.WriteFile(filepath.Join(confD, "personal-domains.yaml"), []byte("- name: \"reddit.com\"\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(confD, "domains-stevenblack.yaml"), []byte("[]\n"), 0o644))
+	raw := `config_version: 3
+user: "alice"
+focus:
+  domains: false
+  browser_policies: true
+  programs: false
+  sudoers: false
+domains:
+  hosts_path: "/etc/hosts"
+  list:
+    - !include conf.d/personal-domains.yaml
+    - !include conf.d/domains-stevenblack.yaml
+    - name: "inline.example"
+`
+	p := filepath.Join(dir, "conf.yaml")
+	must(t, os.WriteFile(p, []byte(raw), 0o644))
+	d, err := Load(p)
+	must(t, err)
+	from, err := d.Migrate()
+	must(t, err)
+	if from != 3 {
+		t.Fatalf("from = %d, want 3", from)
+	}
+	ch, err := d.Changes()
+	must(t, err)
+	out := string(ch[0].New)
+	for _, gone := range []string{"browser_policies:", "hosts_path:", "domains-stevenblack.yaml"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("migrated config still contains %q:\n%s", gone, out)
+		}
+	}
+	for _, want := range []string{"config_version: 4", "domains: true", "personal-domains.yaml", "inline.example"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("migrated config missing %q:\n%s", want, out)
+		}
+	}
 }

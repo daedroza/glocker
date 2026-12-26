@@ -34,8 +34,6 @@ const (
 	DefaultEncryptKeyFile = "/etc/glocker/e2e.key"
 	// DefaultSyncIntervalSeconds is the incremental sync cadence default.
 	DefaultSyncIntervalSeconds = 300
-	HostsMarkerStart           = "### GLOCKER START ###"
-	HostsMarkerEnd             = "### GLOCKER END ###"
 	SudoersPath                = "/etc/sudoers"
 	SudoersBackup              = "/etc/sudoers.glocker.backup"
 	SudoersMarker              = "# GLOCKER-MANAGED"
@@ -69,13 +67,12 @@ type MailConfig struct {
 	Region   string `yaml:"region"`    // "us" (default) or "eu"
 }
 
-// DomainsConfig groups everything about domain blocking: the hosts file, the
-// browsers to close on a block, the nudge run when a blocked domain is loaded,
-// and the block list itself. Participation in a focus session is controlled by
-// FocusConfig.Domains.
+// DomainsConfig groups domain blocking settings: the browsers to close on a
+// block, the nudge run when a blocked domain is loaded, and the block list
+// itself. Participation in a focus session is controlled by FocusConfig.Domains,
+// which manages extension-free Firefox and Chromium URL block policies.
 type DomainsConfig struct {
-	HostsPath   string   `yaml:"hosts_path"`
-	KillOnBlock []string `yaml:"kill_on_block,omitempty"` // browsers killed on `glocker -block` to flush their DNS cache
+	KillOnBlock []string `yaml:"kill_on_block,omitempty"` // browsers killed on `glocker -block`
 	// BlockedAccessCommand runs when you actually load a blocked domain (an
 	// audible/visual nudge). Empty = none. Was the old top-level web_tracking.command.
 	BlockedAccessCommand string   `yaml:"blocked_access_command"`
@@ -102,15 +99,10 @@ type PanicConfig struct {
 // a change an older config can't load as-is (a rename, removal or change of
 // meaning), and add the matching step to internal/editor/migrate.go. New keys
 // are optional with a default and don't bump it.
-const CurrentConfigVersion = 3
+const CurrentConfigVersion = 4
 
 // LogDir holds all of glocker's runtime log files (mutable state → /var).
 const LogDir = "/var/log/glocker"
-
-// HostsBackupPath holds a copy of the original (pre-glocker) /etc/hosts, taken
-// once at first enforcement, so uninstall can restore it even if the in-file
-// markers are ever lost. A var (not const) so tests can redirect it.
-var HostsBackupPath = "/var/lib/glocker/hosts.orig"
 
 // Default log-file paths, used when the matching config field is unset. Defined
 // once here; reports / web / syncer / install all reference these.
@@ -187,7 +179,6 @@ type FocusConfig struct {
 	Programs          bool `yaml:"programs"`
 	Sudoers           bool `yaml:"sudoers"`
 	ViolationTracking bool `yaml:"violation_tracking"`
-	BrowserPolicies   bool `yaml:"browser_policies"`
 }
 
 // MindfulTier overrides base mindful typing-challenge parameters for one

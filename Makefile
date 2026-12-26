@@ -1,4 +1,4 @@
-.PHONY: all ensure-init ensure-blocklists dev-tarball test-deps build-all init install full-install update-blocklists test release migrate deploy deploy-full deploy-rules sign-extensions deploy-extensions release-extensions sign-firefox-extension deploy-firefox-extension release-firefox-extension sign-chrome-extension deploy-chrome-extension release-chrome-extension db-backup help
+.PHONY: all ensure-init dev-tarball test-deps build-all init install full-install test release migrate deploy deploy-full deploy-rules sign-extensions deploy-extensions release-extensions sign-firefox-extension deploy-firefox-extension release-firefox-extension sign-chrome-extension deploy-chrome-extension release-chrome-extension db-backup help
 
 .DEFAULT_GOAL:=all
 help: ## display this help message
@@ -35,7 +35,7 @@ DB_BACKUP_DIR  ?= deploy/backups
 # Set → dump this DB (e.g. managed PG); empty → on-box postgres.
 DB_DSN         ?=
 
-# When invoked via `sudo make`, run repo-writing steps (init, build, blocklists)
+# When invoked via `sudo make`, run repo-writing steps (init, build)
 # as the calling user with their real HOME so checkout files and Go caches stay owned by them.
 AS_USER  := $(if $(SUDO_USER),sudo -H -u $(SUDO_USER) env PATH="$$PATH" SUDO_USER="$(SUDO_USER)" DISPLAY="$$DISPLAY" XAUTHORITY="$$XAUTHORITY",)
 RUN_ROOT := $(if $(filter 0,$(shell id -u)),,sudo)
@@ -45,13 +45,10 @@ RUN_ROOT := $(if $(filter 0,$(shell id -u)),,sudo)
 test-deps:
 	@command -v go >/dev/null 2>&1 || { echo "error: Go toolchain not found. Install Go 1.26+ (see README) and retry." >&2; exit 1; }
 
-all: ensure-init ensure-blocklists install ## Init (if needed), fetch blocklists (if missing), build, and install
+all: ensure-init install ## Init (if needed), build, and install
 
 ensure-init:
 	@if [ ! -f conf/conf.yaml ]; then $(MAKE) init; fi
-
-ensure-blocklists:
-	@if ! ls conf/conf.d/domains-*.yaml >/dev/null 2>&1; then $(MAKE) update-blocklists; fi
 
 # Internal build step (dependency of install / full-install); not surfaced in help.
 build-all: test-deps
@@ -76,18 +73,7 @@ install: build-all ## Rebuild and reinstall (in-place; stops+swaps+restarts the 
 	fi
 
 
-full-install: build-all update-blocklists ## Rebuild, update blocklists, and reinstall
-	$(RUN_ROOT) ./glocker -install
-	@if [ -n "$(SUDO_USER)" ]; then \
-		echo "Note: if your shell lacks the 'glocker' group, run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."; \
-	else \
-		id -nG | tr ' ' '\n' | grep -qx glocker || echo "Note: current shell lacks 'glocker' group; run 'newgrp glocker' (or log out/in) before running 'glocker -status' without sudo."; \
-	fi
-
-
-# update-blocklists is a step of full-install; not surfaced in `make help`.
-update-blocklists:
-	$(AS_USER) python3 scripts/update_domains.py all
+full-install: install ## Alias for install (external blocklists were removed in favor of browser policies)
 
 
 test: ## Run tests
@@ -304,13 +290,6 @@ release: ## Build + checksum + minisign the release binaries from the tag on HEA
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOLDFLAGS) -trimpath -o $(RELEASE_DIR)/glocklock ./cmd/glocklock
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOLDFLAGS) -trimpath -o $(RELEASE_DIR)/glockpeek ./cmd/glockpeek
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOLDFLAGS) -trimpath -o $(RELEASE_DIR)/glockdoc  ./cmd/glockdoc
-	@echo "→ bundling blocklists into the tarball"
-	@# update_domains.py wires its !include lines into conf/conf.yaml, so it needs
-	@# one. Make a throwaway from the sample only if none exists (never touch a real
-	@# local config); remove only what we created. conf.yaml is gitignored either way.
-	@if [ ! -f conf/conf.yaml ]; then cp conf/conf.yaml.sample conf/conf.yaml; : > $(RELEASE_DIR)/.confmade; fi
-	python3 scripts/update_domains.py all
-	@if [ -f $(RELEASE_DIR)/.confmade ]; then rm -f conf/conf.yaml $(RELEASE_DIR)/.confmade; fi
 	$(call pack_tarball,$(RELEASE_DIR))
 	cd $(RELEASE_DIR) && sha256sum glocker glocklock glockpeek glockdoc $(TARBALL) > SHA256SUMS
 	minisign -Sm $(RELEASE_DIR)/SHA256SUMS -s $(MINISIGN_KEY)

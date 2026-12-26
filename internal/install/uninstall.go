@@ -10,7 +10,6 @@ import (
 
 	"glocker/internal/browserpolicy"
 	"glocker/internal/config"
-	"glocker/internal/enforcement"
 	"glocker/internal/state"
 	"glocker/internal/sudoplan"
 	"glocker/internal/utils"
@@ -26,17 +25,8 @@ func RestoreSystemChanges(cfg *config.Config) error {
 
 	utils.ClearLegacyImmutable(legacyImmutablePaths(cfg)...)
 
-	// Clean up hosts file and focus state
+	// Clear focus state. Browser policies are removed further below.
 	_ = state.ClearFocus()
-	log.Println("Restoring hosts file...")
-	if err := enforcement.CleanupHostsFile(cfg); err != nil {
-		log.Printf("   Warning: couldn't clean hosts file: %v", err)
-	} else {
-		if err := os.Remove(config.HostsBackupPath); err != nil && !os.IsNotExist(err) {
-			log.Printf("   Warning: couldn't remove hosts backup: %v", err)
-		}
-		log.Println("✓ Hosts file restored")
-	}
 
 	// Give sudo back exactly as it was before the takeover.
 	sys := sudoplan.Default()

@@ -66,20 +66,18 @@ func sections() []*section {
 				help: "How much the daemon writes to the journal."},
 		}},
 		{title: "Focus", help: "Which blockers turn on during a focus session (`glocker -focus 30m` / `permanent`).", path: []string{"focus"}, fields: []field{
-			{key: "domains", label: "Domain blocking", kind: kBool, help: "Block configured domains while focus is active."},
-			{key: "browser_policies", label: "Browser policies", kind: kBool, help: "Manage extension-free Firefox and Chromium URL block policies while focus is active."},
+			{key: "domains", label: "Domain blocking", kind: kBool, help: "Block configured domains via managed browser policies while focus is active."},
 			{key: "programs", label: "Program blocking", kind: kBool, help: "Kill configured programs while focus is active."},
 			{key: "sudoers", label: "Sudo blocking", kind: kBool, help: "Restrict sudo while focus is active."},
 			{key: "violation_tracking", label: "Violation tracking", kind: kBool, help: "Count violations and run the lock command while focus is active."},
 		}},
-		{title: "Domains", help: "Websites blocked through /etc/hosts while focus is active.", path: []string{"domains"}, fields: []field{
+		{title: "Domains", help: "Websites blocked via Firefox and Chromium managed browser policies while focus is active.", path: []string{"domains"}, fields: []field{
 			{kind: kCustom, custom: (*app).domainRows},
 			{kind: kHeader, label: "Advanced"},
 			{key: "kill_on_block", label: "Restart on block", kind: kList, zero: "none",
-				help: "Browsers killed on `glocker -block` so they drop cached DNS."},
+				help: "Browsers killed on `glocker -block` so new policies apply immediately."},
 			{key: "blocked_access_command", label: "On blocked visit", kind: kStr, zero: "nothing",
 				help: "Command run when a blocked site is visited."},
-			{key: "hosts_path", label: "Hosts file", kind: kStr, help: "Leave as /etc/hosts unless you know why not."},
 		}},
 		{title: "Programs", help: "Programs killed by process name while focus is active.", path: []string{"programs"}, fields: []field{
 			{key: "check_interval_seconds", label: "Check every", kind: kInt, unit: " s", help: "How often running processes are checked."},

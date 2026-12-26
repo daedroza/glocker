@@ -1,9 +1,8 @@
 # Your own blocked domains — a starter set. Edit freely.
 #
-# This file is yours: update_domains.py never touches it (it only manages the
-# curated domains-<source>.yaml lists), and it's gitignored so it won't be
-# committed. `glocker -init` copies it to conf.d/personal-domains.yaml, pulled into
-# conf.yaml via `- !include conf.d/personal-domains.yaml`.
+# This file is gitignored so it won't be committed. `glocker -init` copies it
+# to conf.d/personal-domains.yaml, pulled into conf.yaml via
+# `- !include conf.d/personal-domains.yaml`.
 #
 # Every listed domain is blocked while a focus session is active (when
 # focus.domains is enabled). To visit one temporarily, pause focus with
