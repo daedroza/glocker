@@ -12,6 +12,15 @@ import (
 )
 
 func TestRecordViolation(t *testing.T) {
+	origFocus := state.FocusStatePath
+	state.FocusStatePath = filepath.Join(t.TempDir(), "focus.json")
+	t.Cleanup(func() {
+		state.FocusStatePath = origFocus
+		_ = state.ClearFocus()
+	})
+	if _, err := state.StartFocus(time.Now(), time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
 	// Clear violations
 	state.ClearViolations()
 
@@ -45,6 +54,15 @@ func TestRecordViolation(t *testing.T) {
 }
 
 func TestCountRecentViolations(t *testing.T) {
+	origFocus := state.FocusStatePath
+	state.FocusStatePath = filepath.Join(t.TempDir(), "focus.json")
+	t.Cleanup(func() {
+		state.FocusStatePath = origFocus
+		_ = state.ClearFocus()
+	})
+	if _, err := state.StartFocus(time.Now(), time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
 	// Clear violations
 	state.ClearViolations()
 

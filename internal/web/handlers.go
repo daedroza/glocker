@@ -53,7 +53,7 @@ func HandleWebTrackingRequest(cfg *config.Config, w http.ResponseWriter, r *http
 
 	slog.Debug("Web tracking request received", "host", host, "url", r.URL.String(), "method", r.Method)
 
-	if !cfg.Focus.Domains {
+	if !cfg.Focus.Domains || !state.FocusActiveAt(time.Now()) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 		return
@@ -148,7 +148,7 @@ func isHostBlocked(host string) (bool, string) {
 		log.Printf("Failed to load config for domain check: %v", err)
 		return false, ""
 	}
-	if !freshCfg.Focus.Domains {
+	if !freshCfg.Focus.Domains || !state.FocusActiveAt(now) {
 		return false, ""
 	}
 

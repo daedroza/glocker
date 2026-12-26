@@ -333,30 +333,29 @@ func TestGetBlockingReason_Unknown(t *testing.T) {
 }
 
 func TestIsSudoAllowed_Enabled(t *testing.T) {
-	now := time.Date(2026, 1, 6, 10, 0, 0, 0, time.UTC) // Monday 10:00
-	currentDay := now.Weekday().String()[:3]
+	origFocus := state.FocusStatePath
+	state.FocusStatePath = filepath.Join(t.TempDir(), "focus.json")
+	t.Cleanup(func() {
+		state.FocusStatePath = origFocus
+		_ = state.ClearFocus()
+	})
 
+	now := time.Date(2026, 1, 6, 10, 0, 0, 0, time.UTC)
 	cfg := &config.Config{
 		Focus: config.FocusConfig{Sudoers: true},
-		Sudoers: config.SudoersConfig{
-			AllowWindows: []config.TimeWindow{
-				{
-					Start: "09:00",
-					End:   "17:00",
-					Days:  []string{currentDay},
-				},
-			},
-		},
 	}
 
 	if !IsSudoAllowed(cfg, now) {
-		t.Error("Sudo should be allowed during configured time window")
+		t.Error("Sudo should be allowed while focus is idle")
 	}
-
-	// Test outside window
-	laterTime := time.Date(2026, 1, 6, 18, 0, 0, 0, time.UTC) // Monday 18:00
-	if IsSudoAllowed(cfg, laterTime) {
-		t.Error("Sudo should not be allowed outside configured time window")
+	if _, err := state.StartFocus(now, 30*time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	if IsSudoAllowed(cfg, now.Add(5*time.Minute)) {
+		t.Error("Sudo should be blocked while focus is active")
+	}
+	if !IsSudoAllowed(cfg, now.Add(30*time.Minute)) {
+		t.Error("Sudo should be allowed again after focus expires")
 	}
 }
 

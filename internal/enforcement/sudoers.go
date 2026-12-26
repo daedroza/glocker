@@ -4,14 +4,12 @@ import (
 	"time"
 
 	"glocker/internal/config"
+	"glocker/internal/state"
 	"glocker/internal/sudoplan"
-	"glocker/internal/utils"
 )
 
-// UpdateSudoers puts the allowed or blocked line (per the allow windows, or
-// blocked when forceBlock) in glocker's /etc/sudoers.d drop-in. It only acts
-// once install has recorded a sudo takeover — until then glocker isn't the
-// user's sudo path, the drop-in would restrict nothing, and it returns
+// UpdateSudoers puts the allowed or blocked line in glocker's /etc/sudoers.d
+// drop-in. It only acts once a sudo takeover is recorded — otherwise it returns
 // sudoplan.ErrNotTakenOver. /etc/sudoers itself is never edited.
 func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bool) error {
 	if !cfg.Focus.Sudoers && !forceBlock {
@@ -22,9 +20,9 @@ func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bo
 		return sudoplan.ErrNotTakenOver
 	}
 
-	line := cfg.Sudoers.BlockedSudoersLine
-	if !forceBlock && IsSudoAllowed(cfg, now) {
-		line = cfg.Sudoers.AllowedSudoersLine
+	line := cfg.Sudoers.AllowedSudoersLine
+	if forceBlock || !IsSudoAllowed(cfg, now) {
+		line = cfg.Sudoers.BlockedSudoersLine
 	}
 	if dryRun {
 		return nil
@@ -32,13 +30,12 @@ func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bo
 	return sudoplan.WriteLine(sys, line)
 }
 
-// IsSudoAllowed determines if sudo access should be allowed at the given time
-// based on the configured time windows.
+// IsSudoAllowed reports whether sudo access is allowed at now. Sudo is blocked
+// only when focus.sudoers is enabled and a focus session is active (not idle or
+// paused).
 func IsSudoAllowed(cfg *config.Config, now time.Time) bool {
 	if !cfg.Focus.Sudoers {
-		return true // If not enabled, don't restrict
+		return true
 	}
-
-	// Empty allow windows means sudo is never permitted.
-	return utils.InAnyWindow(cfg.Sudoers.AllowWindows, now)
+	return !state.FocusActiveAt(now)
 }

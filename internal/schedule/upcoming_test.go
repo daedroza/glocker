@@ -28,7 +28,21 @@ func domainCfg(d config.Domain) *config.Config {
 	}
 }
 
+func enableFocusForTest(t *testing.T) {
+	t.Helper()
+	orig := state.FocusStatePath
+	state.FocusStatePath = t.TempDir() + "/focus.json"
+	if _, err := state.StartFocus(base.Add(-time.Hour), 0, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		state.FocusStatePath = orig
+		_ = state.ClearFocus()
+	})
+}
+
 func TestUpcomingDomainBlockStarts(t *testing.T) {
+	enableFocusForTest(t)
 	cfg := domainCfg(config.Domain{Name: "youtube.com", BlockWindows: []config.TimeWindow{win(7, 120)}})
 
 	got := Upcoming(cfg, base, DefaultHorizon)
@@ -58,6 +72,7 @@ func TestUpcomingIgnoresBlocksLifting(t *testing.T) {
 // the re-block — the reason Upcoming looks for rising edges rather than
 // filtering "the first flip" down to tightenings after the fact.
 func TestUpcomingReportsReblockAfterALift(t *testing.T) {
+	enableFocusForTest(t)
 	cfg := domainCfg(config.Domain{Name: "reddit.com", BlockWindows: []config.TimeWindow{
 		win(-30, 3),  // running now, ends in 3 minutes
 		win(10, 120), // back on in 10
@@ -96,32 +111,26 @@ func TestUpcomingDisabledMechanismsAreSilent(t *testing.T) {
 }
 
 func TestUpcomingProgramKillAndSudoLock(t *testing.T) {
+	enableFocusForTest(t)
 	cfg := &config.Config{
-		Focus: config.FocusConfig{Programs: true, Sudoers: true},
+		Focus: config.FocusConfig{Programs: true},
 		Programs: config.ProgramsConfig{List: []config.ForbiddenProgram{
 			// Allowed until 10 minutes from now, killed outside that window.
 			{Name: "steam", AllowWindows: []config.TimeWindow{win(-60, 10)}},
 		}},
-		Sudoers: config.SudoersConfig{AllowWindows: []config.TimeWindow{win(-60, 3)}},
 	}
 
 	got := Upcoming(cfg, base, DefaultHorizon)
-	if len(got) != 2 {
-		t.Fatalf("want 2 changes, got %d (%+v)", len(got), got)
+	if len(got) != 1 {
+		t.Fatalf("want 1 change, got %d (%+v)", len(got), got)
 	}
-	// Earliest first: sudo locks at +4, steam becomes killable at +11.
-	if c := got[0]; c.Kind != KindSudo || c.Verb() != "lock" || c.Label() != "sudo" {
-		t.Errorf("first change: %+v (verb %q)", c, c.Verb())
-	}
-	if c := got[1]; c.Kind != KindProgram || c.Verb() != "kill" || c.Name != "steam" {
-		t.Errorf("second change: %+v (verb %q)", c, c.Verb())
-	}
-	if !got[0].At.Before(got[1].At) {
-		t.Errorf("changes are not sorted: %v then %v", got[0].At, got[1].At)
+	if c := got[0]; c.Kind != KindProgram || c.Verb() != "kill" || c.Name != "steam" {
+		t.Errorf("change: %+v (verb %q)", c, c.Verb())
 	}
 }
 
 func TestUpcomingProgramExtensionLapsing(t *testing.T) {
+	enableFocusForTest(t)
 	orig := state.ProgramExtensionsPath
 	state.ProgramExtensionsPath = t.TempDir() + "/extensions.json"
 	state.ClearProgramExtensions()

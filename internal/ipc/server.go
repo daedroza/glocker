@@ -18,6 +18,8 @@ import (
 	"glocker/internal/config"
 	"glocker/internal/enforcement"
 	"glocker/internal/install"
+	"glocker/internal/state"
+	"glocker/internal/sudoplan"
 	"glocker/internal/syncer"
 	"glocker/internal/web"
 )
@@ -285,6 +287,76 @@ func HandleConnection(cfg *config.Config, conn net.Conn) {
 		case "lock":
 			conn.Write([]byte("OK: Lock request received\n"))
 			go processLockRequest(cfg)
+		case "focus":
+			if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
+				conn.Write([]byte("ERROR: duration required. Use 'focus:30m', 'focus:8h30m', or 'focus:permanent'\n"))
+				return
+			}
+			dur, perm, err := state.ParseFocusDuration(parts[1])
+			if err != nil {
+				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
+				return
+			}
+			if cur := state.GetFocus(); cur.Mode == state.FocusActive && state.FocusActiveAt(time.Now()) {
+				conn.Write([]byte("ERROR: focus session is already active (use -pause first)\n"))
+				return
+			} else if cur.Mode == state.FocusPaused {
+				conn.Write([]byte("ERROR: focus session is paused (use -resume or -pause permanent)\n"))
+				return
+			}
+			s, err := state.StartFocus(time.Now(), dur, perm)
+			if err != nil {
+				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
+				return
+			}
+			_ = web.LogLifecycleEvent(cfg, "focus", "", strings.TrimSpace(parts[1]))
+			msg := "OK: focus session started (permanent)\n"
+			if !s.Permanent {
+				msg = fmt.Sprintf("OK: focus session started (until %s)\n", s.EndsAt.Format("15:04:05"))
+			}
+			if cfg.Focus.Sudoers && !sudoplan.Active(sudoplan.Default()) {
+				msg = strings.TrimSuffix(msg, "\n") + " (warning: sudo takeover not active — run sudo glocker -edit)\n"
+			}
+			conn.Write([]byte(msg))
+		case "pause":
+			if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
+				conn.Write([]byte("ERROR: duration required. Use 'pause:15m' or 'pause:permanent'\n"))
+				return
+			}
+			payloadParts := strings.SplitN(strings.TrimSpace(parts[1]), ":", 2)
+			dur, perm, err := state.ParseFocusDuration(payloadParts[0])
+			if err != nil {
+				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
+				return
+			}
+			note := ""
+			if len(payloadParts) == 2 {
+				note = strings.TrimSpace(payloadParts[1])
+			}
+			s, err := state.PauseFocus(time.Now(), dur, perm)
+			if err != nil {
+				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
+				return
+			}
+			if perm {
+				_ = web.LogLifecycleEvent(cfg, "hard_pause", "permanent", note)
+				conn.Write([]byte("OK: focus session stopped\n"))
+			} else {
+				_ = web.LogLifecycleEvent(cfg, "pause", strings.TrimSpace(payloadParts[0]), note)
+				conn.Write([]byte(fmt.Sprintf("OK: focus session paused (resumes at %s)\n", s.PauseEndsAt.Format("15:04:05"))))
+			}
+		case "resume":
+			s, err := state.ResumeFocus(time.Now())
+			if err != nil {
+				conn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
+				return
+			}
+			_ = web.LogLifecycleEvent(cfg, "resume", "", "")
+			if s.Permanent {
+				conn.Write([]byte("OK: focus session resumed (permanent)\n"))
+			} else {
+				conn.Write([]byte(fmt.Sprintf("OK: focus session resumed (until %s)\n", s.EndsAt.Format("15:04:05"))))
+			}
 		case "resync":
 			// Rewind the syncer's cursors and backfill, re-pushing local records so
 			// glockpeek's copies are overwritten (idempotent upsert). Optional

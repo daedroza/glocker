@@ -29,6 +29,9 @@ func MonitorForbiddenPrograms(cfg *config.Config) {
 
 	for range ticker.C {
 		now := time.Now()
+		if !cfg.Focus.Programs || !state.FocusActiveAt(now) {
+			continue
+		}
 		currentDay := now.Weekday().String()[:3]
 		currentTime := now.Format("15:04")
 
@@ -178,7 +181,7 @@ func killMatchingProcesses(cfg *config.Config, programName string) {
 	// original behavior of recording on detection rather than success.
 	_, matched := terminateMatching(programName)
 	if matched > 0 {
-		if cfg.Focus.ViolationTracking {
+		if cfg.Focus.ViolationTracking && state.FocusActiveAt(time.Now()) {
 			RecordViolation(cfg, "forbidden_program", programName, fmt.Sprintf("Killed %d process(es)", matched))
 		}
 		// Persist so the kill reaches glockpeek — RecordViolation above is in-memory

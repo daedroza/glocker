@@ -13,7 +13,7 @@ import (
 
 // RecordViolation adds a violation to the tracking system and checks thresholds.
 func RecordViolation(cfg *config.Config, violationType, host, url string) {
-	if !cfg.Focus.ViolationTracking {
+	if !cfg.Focus.ViolationTracking || !state.FocusActiveAt(time.Now()) {
 		return
 	}
 
@@ -35,7 +35,7 @@ func RecordViolation(cfg *config.Config, violationType, host, url string) {
 
 // checkViolationThreshold checks if violation threshold has been exceeded.
 func checkViolationThreshold(cfg *config.Config) {
-	if !cfg.Focus.ViolationTracking {
+	if !cfg.Focus.ViolationTracking || !state.FocusActiveAt(time.Now()) {
 		return
 	}
 
@@ -59,7 +59,7 @@ func checkViolationThreshold(cfg *config.Config) {
 
 // countRecentViolations counts violations within the configured time window.
 func countRecentViolations(cfg *config.Config, now time.Time) int {
-	if !cfg.Focus.ViolationTracking {
+	if !cfg.Focus.ViolationTracking || !state.FocusActiveAt(now) {
 		return 0
 	}
 
@@ -93,10 +93,6 @@ func executeViolationCommand(cfg *config.Config, count int) {
 
 // MonitorViolations monitors and automatically resets violations daily.
 func MonitorViolations(cfg *config.Config) {
-	if !cfg.Focus.ViolationTracking {
-		return
-	}
-
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 

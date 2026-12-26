@@ -288,6 +288,12 @@ func ParseLifecycleLog(path string) ([]LifecycleEntry, error) {
 // can escalate. A missing log file is treated as no history (nil, nil).
 // Entries are returned in log order, so the last element is the most recent.
 func RecentUninstalls(path string, since time.Time) ([]LifecycleEntry, error) {
+	return RecentLifecycleByTypes(path, since, "uninstall")
+}
+
+// RecentLifecycleByTypes returns lifecycle log entries matching any of types at
+// or after since. Missing log files return (nil, nil).
+func RecentLifecycleByTypes(path string, since time.Time, types ...string) ([]LifecycleEntry, error) {
 	entries, err := ParseLifecycleLog(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -295,10 +301,14 @@ func RecentUninstalls(path string, since time.Time) ([]LifecycleEntry, error) {
 		}
 		return nil, err
 	}
+	wanted := make(map[string]bool, len(types))
+	for _, t := range types {
+		wanted[t] = true
+	}
 
 	var out []LifecycleEntry
 	for _, e := range entries {
-		if e.Type != "uninstall" {
+		if !wanted[e.Type] {
 			continue
 		}
 		if e.Timestamp.Before(since) {

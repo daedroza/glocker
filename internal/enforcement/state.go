@@ -12,7 +12,6 @@ import (
 	"glocker/internal/config"
 	"glocker/internal/state"
 	"glocker/internal/sudoplan"
-	"glocker/internal/utils"
 )
 
 // EnforcementState tracks the current state of enforcement to avoid unnecessary rewrites.
@@ -44,6 +43,7 @@ type EnforcementState struct {
 
 	// Sudoers state
 	lastSudoersLocked bool
+	lastDomainsActive bool
 
 	// sudoForceLocked is set when `glocker -lock` force-blocks sudo outside the
 	// normal window logic. It is NOT fed into the enforcement decision (that
@@ -72,11 +72,13 @@ func InitialEnforcement(cfg *config.Config) {
 	now := time.Now()
 	log.Printf("Performing initial enforcement at %s", now.Format("2006-01-02 15:04:05"))
 
-	// Clean up expired temporary unblocks
+	// Clean up expired temporary unblocks and reconcile focus boundaries.
 	CleanupExpiredUnblocks(now)
+	state.ReconcileFocus(now)
 
+	domainsActive := cfg.Focus.Domains && state.FocusActiveAt(now)
 	var timeWindowState map[string]bool
-	if cfg.Focus.Domains {
+	if domainsActive {
 		// Cache the list of domains with time windows (small list, typically <10)
 		// Domains without time windows are always blocked by default, so we only cache time-windowed domains
 		var timeWindowDomains []config.Domain
@@ -152,7 +154,7 @@ func InitialEnforcement(cfg *config.Config) {
 		if err := UpdateSudoers(cfg, now, false, false); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
 		}
-		sudoersLocked = !isSudoersAllowed(cfg, now)
+		sudoersLocked = !IsSudoAllowed(cfg, now)
 	} else {
 		// Reconcile downward: if sudo was taken over earlier and sudoers control
 		// is now disabled, restore the allowed line so sudo isn't left stranded.
@@ -172,6 +174,7 @@ func InitialEnforcement(cfg *config.Config) {
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = tempUnblockCount
 	enforcementState.lastSudoersLocked = sudoersLocked
+	enforcementState.lastDomainsActive = domainsActive
 	enforcementState.lastEnforcement = now
 	enforcementState.mu.Unlock()
 
@@ -183,8 +186,10 @@ func InitialEnforcement(cfg *config.Config) {
 func EnforcementCheck(cfg *config.Config) {
 	now := time.Now()
 
-	// Clean up expired temporary unblocks
+	// Clean up expired temporary unblocks and advance elapsed focus boundaries.
 	CleanupExpiredUnblocks(now)
+	_, focusChanged := state.ReconcileFocus(now)
+	domainsActive := cfg.Focus.Domains && state.FocusActiveAt(now)
 
 	// Check what changed
 	hostsNeedsUpdate := false
@@ -195,13 +200,18 @@ func EnforcementCheck(cfg *config.Config) {
 	lastTimeWindowState := enforcementState.lastTimeWindowState
 	lastTempUnblockCount := enforcementState.lastTempUnblockCount
 	lastSudoersLocked := enforcementState.lastSudoersLocked
+	lastDomainsActive := enforcementState.lastDomainsActive
 	expectedHostsHash := enforcementState.expectedHostsHash
 	enforcementState.mu.RUnlock()
 
 	currentTempUnblocks := len(state.GetTempUnblocks())
-	if cfg.Focus.Domains {
+	if domainsActive {
+		if !lastDomainsActive {
+			hostsNeedsUpdate = true
+			reason = "focus domain blocking activated"
+		}
 		// 1. Check if temp unblocks changed
-		if currentTempUnblocks != lastTempUnblockCount {
+		if !hostsNeedsUpdate && currentTempUnblocks != lastTempUnblockCount {
 			hostsNeedsUpdate = true
 			reason = "temp unblocks changed"
 		}
@@ -239,11 +249,14 @@ func EnforcementCheck(cfg *config.Config) {
 				log.Printf("TAMPER DETECTED: hosts file checksum mismatch")
 			}
 		}
-	} else if expectedHostsHash != "" {
+	} else if expectedHostsHash != "" || lastDomainsActive {
 		if err := CleanupHostsFile(cfg); err != nil {
-			log.Printf("ERROR cleaning hosts file while domains are disabled: %v", err)
+			log.Printf("ERROR cleaning hosts file while domains are inactive: %v", err)
 		} else {
 			enforcementState.mu.Lock()
+			enforcementState.timeWindowDomains = nil
+			enforcementState.unblockableDomains = make(map[string]bool)
+			enforcementState.configDomainNames = make(map[string]bool)
 			enforcementState.expectedHostsHash = ""
 			enforcementState.lastBlockedCount = 0
 			enforcementState.mu.Unlock()
@@ -252,8 +265,8 @@ func EnforcementCheck(cfg *config.Config) {
 
 	// 4. Check if sudoers lock state changed
 	if cfg.Focus.Sudoers {
-		currentSudoersLocked := !isSudoersAllowed(cfg, now)
-		if currentSudoersLocked != lastSudoersLocked {
+		currentSudoersLocked := !IsSudoAllowed(cfg, now)
+		if currentSudoersLocked != lastSudoersLocked || focusChanged {
 			sudoersNeedsUpdate = true
 		}
 	}
@@ -268,9 +281,29 @@ func EnforcementCheck(cfg *config.Config) {
 			log.Printf("ERROR: Failed to reload config for hosts update: %v", err)
 		} else {
 			mergeRuntimeDomains(freshCfg) // re-apply in-memory `-block` additions
+			// Refresh cached time-window domains when activating from idle/pause.
+			if !lastDomainsActive {
+				var twd []config.Domain
+				unbl := make(map[string]bool)
+				names := make(map[string]bool)
+				for _, d := range freshCfg.Domains.List {
+					names[d.Name] = true
+					if len(d.BlockWindows) > 0 {
+						twd = append(twd, d)
+					}
+					if d.Unblockable {
+						unbl[d.Name] = true
+					}
+				}
+				enforcementState.mu.Lock()
+				enforcementState.timeWindowDomains = twd
+				enforcementState.unblockableDomains = unbl
+				enforcementState.configDomainNames = names
+				enforcementState.mu.Unlock()
+			}
 			blockedDomains := GetDomainsToBlock(freshCfg, now)
 
-			if freshCfg.Focus.Domains {
+			if freshCfg.Focus.Domains && state.FocusActiveAt(now) {
 				if err := UpdateHosts(freshCfg, blockedDomains, false); err != nil {
 					log.Printf("ERROR updating hosts: %v", err)
 				} else {
@@ -292,27 +325,25 @@ func EnforcementCheck(cfg *config.Config) {
 		log.Printf("Sudoers update needed: lock state changed")
 		if err := UpdateSudoers(cfg, now, false, false); err != nil {
 			log.Printf("ERROR updating sudoers: %v", err)
-		} else if isSudoersAllowed(cfg, now) {
-			// The window logic just reverted sudo to "allowed", which also
-			// undoes any prior `-lock` force-block. Drop the forced-lock flag so
-			// -status stops reporting a lock that no longer holds.
+		} else if IsSudoAllowed(cfg, now) {
 			SetSudoForceLocked(false)
 		}
 	}
 
 	// Build time window state BEFORE acquiring lock to avoid deadlock
 	var timeWindowState map[string]bool
-	if cfg.Focus.Domains {
+	if domainsActive {
 		timeWindowState = buildTimeWindowState(now)
 	} else {
 		timeWindowState = make(map[string]bool)
 	}
-	sudoersLocked := cfg.Focus.Sudoers && !isSudoersAllowed(cfg, now)
+	sudoersLocked := cfg.Focus.Sudoers && !IsSudoAllowed(cfg, now)
 
 	// Update state
 	enforcementState.mu.Lock()
 	enforcementState.lastTimeWindowState = timeWindowState
 	enforcementState.lastTempUnblockCount = currentTempUnblocks
+	enforcementState.lastDomainsActive = domainsActive
 	if cfg.Focus.Sudoers {
 		enforcementState.lastSudoersLocked = sudoersLocked
 	}
@@ -467,11 +498,10 @@ func buildTimeWindowState(now time.Time) map[string]bool {
 	return result
 }
 
-// isSudoersAllowed checks if sudoers should be in "allowed" state based on time
-// windows. Uses the shared window check so an overnight window (e.g. 22:00-02:00)
-// stays open after midnight, matching IsSudoAllowed and the -status preview.
+// isSudoersAllowed delegates to IsSudoAllowed so enforcement and status share
+// one source of truth.
 func isSudoersAllowed(cfg *config.Config, now time.Time) bool {
-	return utils.InAnyWindow(cfg.Sudoers.AllowWindows, now)
+	return IsSudoAllowed(cfg, now)
 }
 
 // containsDay checks if a day is in the list of days.

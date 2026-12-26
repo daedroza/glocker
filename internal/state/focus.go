@@ -39,7 +39,19 @@ type FocusState struct {
 var (
 	focusState = FocusState{Mode: FocusIdle}
 	focusMu    sync.RWMutex
+
+	// FocusChanged wakes the daemon's main enforcement loop immediately after
+	// a focus start, pause, or resume transition.
+	FocusChanged = make(chan struct{}, 1)
 )
+
+// NotifyFocusChanged triggers a non-blocking wakeup on FocusChanged.
+func NotifyFocusChanged() {
+	select {
+	case FocusChanged <- struct{}{}:
+	default:
+	}
+}
 
 // ParseFocusDuration parses a required focus or pause duration string such as
 // "30m", "45m", "8h", "8h30m", "8h 30m", or "permanent".
@@ -160,6 +172,7 @@ func StartFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, e
 	if err := SetFocus(s); err != nil {
 		return FocusState{}, err
 	}
+	NotifyFocusChanged()
 	return s, nil
 }
 
@@ -175,6 +188,7 @@ func PauseFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, e
 		if err := ClearFocus(); err != nil {
 			return FocusState{}, err
 		}
+		NotifyFocusChanged()
 		return FocusState{Mode: FocusIdle}, nil
 	}
 	if cur.Mode == FocusPaused {
@@ -201,6 +215,7 @@ func PauseFocus(now time.Time, dur time.Duration, permanent bool) (FocusState, e
 	if err := SetFocus(next); err != nil {
 		return FocusState{}, err
 	}
+	NotifyFocusChanged()
 	return next, nil
 }
 
@@ -223,6 +238,7 @@ func ResumeFocus(now time.Time) (FocusState, error) {
 	if err := SetFocus(next); err != nil {
 		return FocusState{}, err
 	}
+	NotifyFocusChanged()
 	return next, nil
 }
 
@@ -247,6 +263,10 @@ func ReconcileFocus(now time.Time) (FocusState, bool) {
 			}
 			if !cur.Permanent {
 				next.EndsAt = now.Add(cur.PausedRemaining).Round(0)
+				if next.EndsAt.Unix() <= now.Unix() {
+					_ = ClearFocus()
+					return FocusState{Mode: FocusIdle}, true
+				}
 			}
 			_ = SetFocus(next)
 			return next, true
@@ -271,7 +291,10 @@ func FocusActiveAt(now time.Time) bool {
 		return !cur.EndsAt.IsZero() && now.Unix() < cur.EndsAt.Unix()
 	case FocusPaused:
 		if !cur.PauseEndsAt.IsZero() && now.Unix() >= cur.PauseEndsAt.Unix() {
-			return cur.Permanent || cur.PausedRemaining > 0
+			if cur.Permanent {
+				return true
+			}
+			return cur.PausedRemaining > 0 && now.Unix() < cur.PauseEndsAt.Add(cur.PausedRemaining).Unix()
 		}
 		return false
 	default:

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"glocker/internal/config"
+	"glocker/internal/state"
 )
 
 func TestSocketPath(t *testing.T) {
@@ -128,5 +129,58 @@ func TestPrivilegedCommandRejectedFromNonRoot(t *testing.T) {
 	n, _ := client.Read(buf)
 	if !strings.Contains(string(buf[:n]), "requires root") {
 		t.Errorf("expected a root-required rejection, got %q", string(buf[:n]))
+	}
+}
+
+func TestFocusPauseResumeOverIPC_NonRootAllowed(t *testing.T) {
+	dir := t.TempDir()
+	origFocus := state.FocusStatePath
+	state.FocusStatePath = dir + "/focus.json"
+	origPeer := peerUIDFn
+	peerUIDFn = func(net.Conn) (uint32, error) { return 1000, nil }
+	t.Cleanup(func() {
+		state.FocusStatePath = origFocus
+		peerUIDFn = origPeer
+		_ = state.ClearFocus()
+	})
+
+	cfg := &config.Config{
+		Lifecycle: config.LifecycleConfig{LogFile: dir + "/lifecycle.log"},
+	}
+	send := func(msg string) string {
+		client, server := net.Pipe()
+		go HandleConnection(cfg, server)
+		go func() { fmt.Fprint(client, msg+"\n") }()
+		resp, err := bufio.NewReader(client).ReadString('\n')
+		client.Close()
+		if err != nil {
+			t.Fatalf("send %q: %v", msg, err)
+		}
+		return resp
+	}
+
+	if resp := send("focus:2h"); !strings.HasPrefix(resp, "OK:") {
+		t.Fatalf("focus:2h = %q", resp)
+	}
+	if resp := send("pause:15m"); !strings.HasPrefix(resp, "OK:") {
+		t.Fatalf("pause:15m = %q", resp)
+	}
+	if resp := send("resume"); !strings.HasPrefix(resp, "OK:") {
+		t.Fatalf("resume = %q", resp)
+	}
+	if resp := send("pause:permanent"); !strings.HasPrefix(resp, "OK:") {
+		t.Fatalf("pause:permanent = %q", resp)
+	}
+	if state.GetFocus().Mode != state.FocusIdle {
+		t.Fatalf("mode = %s, want idle", state.GetFocus().Mode)
+	}
+	data, err := os.ReadFile(dir + "/lifecycle.log")
+	if err != nil {
+		t.Fatalf("lifecycle.log missing: %v", err)
+	}
+	for _, ev := range []string{`"focus"`, `"pause"`, `"resume"`, `"hard_pause"`} {
+		if !strings.Contains(string(data), ev) {
+			t.Errorf("lifecycle.log missing %s:\n%s", ev, data)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"glocker/internal/config"
+	"glocker/internal/state"
 	"glocker/internal/sudoplan"
 )
 
@@ -18,7 +19,7 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 	// Clean up expired temporary unblocks
 	CleanupExpiredUnblocks(now)
 
-	if cfg.Focus.Domains {
+	if cfg.Focus.Domains && state.FocusActiveAt(now) {
 		blockedDomains := GetDomainsToBlock(cfg, now)
 		slog.Debug("Domains to block determined", "count", len(blockedDomains))
 		slog.Debug("Updating hosts file", "enabled", true)

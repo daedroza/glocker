@@ -203,6 +203,12 @@ func logLifecycleEntry(cfg *config.Config, entryType, reason, note string) error
 	return nil
 }
 
+// LogLifecycleEvent appends a lifecycle event (e.g. pause, hard_pause, resume)
+// to the lifecycle JSONL log.
+func LogLifecycleEvent(cfg *config.Config, entryType, reason, note string) error {
+	return logLifecycleEntry(cfg, entryType, reason, note)
+}
+
 // LogUninstallEntry logs an uninstall request with details.
 func LogUninstallEntry(cfg *config.Config, reason, note string) error {
 	return logLifecycleEntry(cfg, "uninstall", reason, note)

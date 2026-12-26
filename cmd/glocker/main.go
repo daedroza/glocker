@@ -137,6 +137,9 @@ func main() {
 	extendProgram := flag.String("extend", "", "Grant a one-hour run extension for a forbidden program (format: 'program:reason'). Program must be marked extendible in the config; one grant per 24h.")
 	addKeyword := flag.String("add-keyword", "", "Comma-separated list of keywords to add to both URL and content keyword lists")
 	panicFlag := flag.Bool("panic", false, "Enter panic mode: suspend the system for panic.duration minutes, re-suspending on early wake")
+	focusFlag := flag.String("focus", "", "Start a focus session for a duration (e.g. 30m, 45m, 8h, 8h30m, or permanent)")
+	pauseFlag := flag.String("pause", "", "Pause an active focus session (e.g. 15m, or permanent to stop focus); gated by mindful challenge")
+	resumeFlag := flag.Bool("resume", false, "End a timed focus pause early (shifts deadline forward only by actual time paused)")
 	lockFlag := flag.Bool("lock", false, "Immediately lock sudoers access (ignores time windows)")
 	resyncFlag := flag.Bool("resync", false, "Re-push all local records to glockpeek (backfill), overwriting its copies — use after a fix like enabling encryption for a field. Watch it with `glocker -status`.")
 	checkFlag := flag.Bool("check", false, "Read-only preflight + audit (run as root): required capabilities (systemd, visudo, …) AND bypass/recovery routes (blanket sudo grants, wheel/sudo membership, root login, SSH root, autologin).")
@@ -185,16 +188,11 @@ func main() {
 		// (make init) still see them.
 		if os.Getenv("GLOCKER_INSTALLER") == "" {
 			fmt.Println("\nNext steps:")
-			fmt.Printf("  1. Review %s — schedules, forbidden programs, keywords.\n", *confFlag)
+			fmt.Printf("  1. Review %s — blocklists, forbidden programs, sudoers lines.\n", *confFlag)
 			fmt.Printf("  2. Add your own sites to %s.\n", filepath.Join(filepath.Dir(*confFlag), "conf.d", "personal-domains.yaml"))
 			fmt.Println("  3. Run 'make full-install' to fetch the standard blocklists and install glocker.")
-			fmt.Println("     (A bare 'glocker -install' skips the blocklist download — nothing to block.)")
-			fmt.Println("  4. After that, change settings with 'sudo glocker -edit' inside your sudo window.")
-		}
-		if res.sudoRestricted {
-			fmt.Println("\nsudo: allowed during sudoers.allow_windows, blocked outside them. The sample")
-			fmt.Println("allows sudo all day except 09:00–10:00. Set your own windows at")
-			fmt.Printf("%s:%d.\n", *confFlag, res.sudoWindowLine)
+			fmt.Println("     (All blockers start disabled by default.)")
+			fmt.Println("  4. Run 'sudo glocker -edit' to enable blockers under Focus, then 'glocker -focus 30m' (or 'permanent').")
 		}
 		if res.hosted {
 			fmt.Println("\nhosted sync: encrypt is on, so run 'glocker -connect' to install your")
@@ -338,41 +336,9 @@ func main() {
 		// refused rather than silently bypassed. Every uninstall is gated;
 		// upgrades no longer uninstall (glocker -install swaps in place), so there
 		// is no "maintenance" bypass to abuse.
-		if uninstallCfg.Mindful.Enabled {
-			mc := uninstallCfg.Mindful.TierFor("uninstall")
-
-			// Recency escalation: if the ledger shows a recent uninstall, treat
-			// this as a repeat and raise the challenge. The current uninstall
-			// isn't logged until the daemon processes it after the gate, so this
-			// only ever sees prior teardowns.
-			lines := mc.Lines
-			if mc.RecencyHours > 0 && mc.RecentLines > 0 {
-				since := time.Now().Add(-time.Duration(mc.RecencyHours) * time.Hour)
-				recent, rerr := reports.RecentUninstalls(uninstallCfg.Lifecycle.LogFile, since)
-				if rerr != nil {
-					log.Printf("Warning: couldn't read uninstall history (using base friction): %v", rerr)
-				} else if len(recent) > 0 {
-					lines = mc.RecentLines
-					last := recent[len(recent)-1]
-					log.Printf("Repeat uninstall: %d in the last %dh (most recent %q, %s ago). Raising the mindful gate.",
-						len(recent), mc.RecencyHours, last.Reason, time.Since(last.Timestamp).Round(time.Minute))
-				}
-			}
-
-			passed, err := mindful.Run(mindful.Options{
-				Sentences: mc.Sentences,
-				Lines:     lines,
-				Interval:  time.Duration(mc.IntervalMs) * time.Millisecond,
-				Deadline:  time.Duration(mc.DeadlineMs) * time.Millisecond,
-				Grace:     time.Duration(mc.GraceMs) * time.Millisecond,
-			})
-			if err != nil {
-				log.Fatalf("Mindful gate could not run (uninstall refused): %v", err)
-			}
-			if !passed {
-				log.Println("Uninstall aborted at the mindful gate.")
-				os.Exit(1)
-			}
+		if !runMindfulGate(uninstallCfg, "uninstall", "uninstall") {
+			log.Println("Uninstall aborted at the mindful gate.")
+			os.Exit(1)
 		}
 
 		// Send uninstall request to daemon via socket
@@ -648,6 +614,64 @@ func main() {
 		return
 	}
 
+	// Handle focus mode start (no sudo required; only tightens enforcement).
+	if *focusFlag != "" {
+		if _, _, err := state.ParseFocusDuration(*focusFlag); err != nil {
+			log.Fatalf("Invalid -focus duration: %v", err)
+		}
+		resp, err := ipc.SendSocketMessage("focus", *focusFlag)
+		if err != nil {
+			log.Fatalf("Failed to start focus session: %v", err)
+		}
+		fmt.Print(resp)
+		if strings.HasPrefix(resp, "ERROR:") {
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Handle focus pause / hard stop (gated by mindful challenge; no sudo required).
+	if *pauseFlag != "" {
+		_, perm, err := state.ParseFocusDuration(*pauseFlag)
+		if err != nil {
+			log.Fatalf("Invalid -pause duration: %v", err)
+		}
+		pauseCfg, err := config.LoadConfig()
+		if err != nil {
+			log.Fatalf("Failed to load config: %v", err)
+		}
+		action := "pause"
+		if perm {
+			action = "hard_pause"
+		}
+		if !runMindfulGate(pauseCfg, action, action) {
+			log.Println("Pause aborted at the mindful gate.")
+			os.Exit(1)
+		}
+		resp, err := ipc.SendSocketMessage("pause", *pauseFlag)
+		if err != nil {
+			log.Fatalf("Failed to pause focus session: %v", err)
+		}
+		fmt.Print(resp)
+		if strings.HasPrefix(resp, "ERROR:") {
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Handle early focus resume (no mindful gate or sudo required).
+	if *resumeFlag {
+		resp, err := ipc.SendSocketMessage("resume", "")
+		if err != nil {
+			log.Fatalf("Failed to resume focus session: %v", err)
+		}
+		fmt.Print(resp)
+		if strings.HasPrefix(resp, "ERROR:") {
+			os.Exit(1)
+		}
+		return
+	}
+
 	if *panicFlag {
 		conn, err := net.Dial("unix", ipc.SocketPath)
 		if err != nil {
@@ -799,9 +823,13 @@ func main() {
 	// would fail open.
 	envcheck.LogWarnings(envcheck.Check(cfg.Focus.Sudoers), log.Printf)
 
-	// Restore program extensions so the rolling-24h cooldown survives restarts.
+	// Restore program extensions and persisted focus session so both survive
+	// restarts, in-place upgrades, and reboots.
 	if err := state.LoadProgramExtensions(); err != nil {
 		log.Printf("Warning: failed to load program extensions: %v", err)
+	}
+	if err := state.LoadFocus(); err != nil {
+		log.Printf("Warning: failed to load focus state: %v", err)
 	}
 
 	// Setup IPC socket
@@ -809,14 +837,10 @@ func main() {
 		log.Fatalf("Failed to setup IPC: %v", err)
 	}
 
-	// Start monitoring goroutines
-	if cfg.Focus.Programs {
-		go monitoring.MonitorForbiddenPrograms(cfg)
-	}
-
-	if cfg.Focus.ViolationTracking {
-		go monitoring.MonitorViolations(cfg)
-	}
+	// Start monitoring goroutines unconditionally; each idles when focus is
+	// inactive or its focus toggle is off.
+	go monitoring.MonitorForbiddenPrograms(cfg)
+	go monitoring.MonitorViolations(cfg)
 
 	if cfg.Panic.Enabled {
 		go monitoring.MonitorPanicMode(cfg)
@@ -875,18 +899,90 @@ func main() {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
+	// Single resettable timer targeting the next focus/pause boundary so
+	// transitions fire promptly without busy polling.
+	focusTimer := time.NewTimer(time.Hour)
+	if !focusTimer.Stop() {
+		select {
+		case <-focusTimer.C:
+		default:
+		}
+	}
+	defer focusTimer.Stop()
+	armFocusTimer := func() {
+		if !focusTimer.Stop() {
+			select {
+			case <-focusTimer.C:
+			default:
+			}
+		}
+		if at, ok := state.NextFocusBoundary(); ok {
+			d := time.Until(at)
+			if d < 0 {
+				d = 0
+			}
+			focusTimer.Reset(d)
+		}
+	}
+	armFocusTimer()
+
 	log.Println("Glocker daemon started successfully")
 
 	for {
 		select {
 		case <-ticker.C:
 			enforcement.EnforcementCheck(cfg)
+			armFocusTimer()
+		case <-state.FocusChanged:
+			enforcement.EnforcementCheck(cfg)
+			armFocusTimer()
+		case <-focusTimer.C:
+			enforcement.EnforcementCheck(cfg)
+			armFocusTimer()
 		case sig := <-sigChan:
 			log.Printf("Received signal %v, shutting down...", sig)
 			cancelDaemon()
 			return
 		}
 	}
+}
+
+// runMindfulGate runs the configured mindful typing challenge for action
+// ("uninstall", "pause", or "hard_pause"), escalating on repeats found in
+// lifecycle.log within recency_hours. Fails closed if the gate cannot run.
+func runMindfulGate(cfg *config.Config, action, historyType string) bool {
+	if !cfg.Mindful.Enabled {
+		return true
+	}
+	mc := cfg.Mindful.TierFor(action)
+	lines := mc.Lines
+	if mc.RecencyHours > 0 && mc.RecentLines > 0 {
+		since := time.Now().Add(-time.Duration(mc.RecencyHours) * time.Hour)
+		logFile := cfg.Lifecycle.LogFile
+		if logFile == "" {
+			logFile = config.DefaultLifecycleLogFile
+		}
+		recent, rerr := reports.RecentLifecycleByTypes(logFile, since, historyType)
+		if rerr != nil {
+			log.Printf("Warning: couldn't read %s history (using base friction): %v", historyType, rerr)
+		} else if len(recent) > 0 {
+			lines = mc.RecentLines
+			last := recent[len(recent)-1]
+			log.Printf("Repeat %s: %d in the last %dh (most recent %s ago). Raising the mindful gate.",
+				historyType, len(recent), mc.RecencyHours, time.Since(last.Timestamp).Round(time.Minute))
+		}
+	}
+	passed, err := mindful.Run(mindful.Options{
+		Sentences: mc.Sentences,
+		Lines:     lines,
+		Interval:  time.Duration(mc.IntervalMs) * time.Millisecond,
+		Deadline:  time.Duration(mc.DeadlineMs) * time.Millisecond,
+		Grace:     time.Duration(mc.GraceMs) * time.Millisecond,
+	})
+	if err != nil {
+		log.Fatalf("Mindful gate could not run (%s refused): %v", action, err)
+	}
+	return passed
 }
 
 // runUsageAgent is the body of `glocker -usage-agent`: the capture half of the

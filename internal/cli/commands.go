@@ -61,6 +61,50 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 		f.row("service", accent("◌")+" unknown"+dim(" · can't reach the daemon — join the glocker group (log out and in after install) or use sudo"))
 	}
 
+	// Focus session state (controls domains, programs, sudo, and violations).
+	focus := state.GetFocus()
+	var enabledBlockers []string
+	if cfg.Focus.Domains {
+		enabledBlockers = append(enabledBlockers, "domains")
+	}
+	if cfg.Focus.Programs {
+		enabledBlockers = append(enabledBlockers, "programs")
+	}
+	if cfg.Focus.Sudoers {
+		enabledBlockers = append(enabledBlockers, "sudo")
+	}
+	if cfg.Focus.ViolationTracking {
+		enabledBlockers = append(enabledBlockers, "violations")
+	}
+	f.head("focus")
+	switch {
+	case focus.Mode == state.FocusActive && state.FocusActiveAt(now):
+		label := "permanent"
+		if !focus.Permanent {
+			label = fmt.Sprintf("%v remaining", focus.EndsAt.Sub(now).Round(time.Minute))
+		}
+		if len(enabledBlockers) > 0 {
+			label += " · " + strings.Join(enabledBlockers, ", ")
+		}
+		f.row("state", good("active")+dim("   "+label))
+	case focus.Mode == state.FocusPaused:
+		rem := focus.PauseEndsAt.Sub(now).Round(time.Minute)
+		if rem < 0 {
+			rem = 0
+		}
+		extra := ""
+		if !focus.Permanent && focus.PausedRemaining > 0 {
+			extra = fmt.Sprintf(" · %v left after resume", focus.PausedRemaining.Round(time.Minute))
+		}
+		f.row("state", accent("paused")+dim(fmt.Sprintf("   resumes in %v%s", rem, extra)))
+	default:
+		if len(enabledBlockers) > 0 {
+			f.row("state", dim("idle · configured: "+strings.Join(enabledBlockers, ", ")))
+		} else {
+			f.row("state", dim("idle · no blockers configured (run sudo glocker -edit)"))
+		}
+	}
+
 	// Get blocked domain count from enforcement state
 	_, blockedCount, _ := enforcement.GetEnforcementState()
 
@@ -149,23 +193,23 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 	// currently permitted or blocked (per the allow windows).
 	f.head("sudo")
 	forced := enforcement.IsSudoForceLocked()
+	takenOver := sudoTakenOver()
 	if !cfg.Focus.Sudoers && !forced {
-		f.row("restriction", dim("unrestricted"))
-	} else if !sudoTakenOver() {
-		f.row("access", alert("not restricted")+dim(" · no sudo takeover on this system (see glocker -install)"))
+		if takenOver {
+			f.row("restriction", dim("managed · currently allowed (focus.sudoers off)"))
+		} else {
+			f.row("restriction", dim("unrestricted"))
+		}
+	} else if !takenOver {
+		f.row("access", alert("not restricted")+dim(" · no sudo takeover on this system (run sudo glocker -edit)"))
 	} else {
 		if forced {
-			// `glocker -lock` force-blocked sudo outside the window logic.
+			// `glocker -lock` force-blocked sudo outside focus.
 			f.row("access", alert("blocked")+dim(" now · forced by -lock"))
 		} else if enforcement.IsSudoAllowed(cfg, now) {
-			f.row("access", good("allowed")+dim(" now"))
+			f.row("access", good("allowed")+dim(" now · managed (blocked during focus)"))
 		} else {
-			f.row("access", alert("blocked")+dim(" now"))
-		}
-		if len(cfg.Sudoers.AllowWindows) > 0 {
-			f.detail(dim("allowed " + formatTimeWindows(cfg.Sudoers.AllowWindows)))
-		} else {
-			f.detail(dim("always blocked — no allow windows"))
+			f.row("access", alert("blocked")+dim(" now · focus active"))
 		}
 	}
 
@@ -385,11 +429,11 @@ func GetInfoResponse(cfg *config.Config) string {
 		f.detail(dim("terminated on `glocker -block` to flush browser DNS caches"))
 	}
 
-	// Sudoers: sudo is permitted only during the listed windows.
-	if cfg.Focus.Sudoers && len(cfg.Sudoers.AllowWindows) > 0 {
+	// Sudoers: sudo is blocked while focus is active.
+	if cfg.Focus.Sudoers {
 		f.head("sudo")
 		f.row("user", cfg.User)
-		f.row("allowed", formatTimeWindows(cfg.Sudoers.AllowWindows)+dim("   blocked otherwise"))
+		f.row("mode", "blocked during active focus")
 	}
 
 	// Extension keywords.

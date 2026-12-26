@@ -10,6 +10,7 @@ import (
 
 	"glocker/internal/config"
 	"glocker/internal/enforcement"
+	"glocker/internal/state"
 	"glocker/internal/sudoplan"
 	"glocker/internal/utils"
 )
@@ -24,7 +25,8 @@ func RestoreSystemChanges(cfg *config.Config) error {
 
 	utils.ClearLegacyImmutable(legacyImmutablePaths(cfg)...)
 
-	// Clean up hosts file
+	// Clean up hosts file and focus state
+	_ = state.ClearFocus()
 	log.Println("Restoring hosts file...")
 	if err := enforcement.CleanupHostsFile(cfg); err != nil {
 		log.Printf("   Warning: couldn't clean hosts file: %v", err)
