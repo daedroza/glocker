@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"glocker/internal/config"
+	"glocker/internal/enforcement"
 	"glocker/internal/monitoring"
 	"glocker/internal/state"
 	"glocker/internal/utils"
@@ -51,6 +52,12 @@ func HandleWebTrackingRequest(cfg *config.Config, w http.ResponseWriter, r *http
 	}
 
 	slog.Debug("Web tracking request received", "host", host, "url", r.URL.String(), "method", r.Method)
+
+	if !cfg.Domains.Enabled {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+		return
+	}
 
 	// Check if this host is blocked (uses lazy-loaded cache)
 	isBlocked, matchedDomain := isHostBlocked(host)
@@ -110,16 +117,23 @@ func isHostBlocked(host string) (bool, string) {
 	}
 
 	// Check cache first (fast path)
+	now := time.Now()
 	domainCache.mu.RLock()
 	for _, checkDomain := range domainsToCheck {
 		if domainConfig, exists := domainCache.domains[checkDomain]; exists {
 			domainCache.mu.RUnlock()
 			if domainConfig != nil {
-				// Domain is blocked and cached
-				slog.Debug("Cache hit: domain is blocked", "host", host, "matched", checkDomain)
-				return true, checkDomain
+				if domainConfig.Unblockable && enforcement.IsTempUnblocked(checkDomain, now) {
+					return false, ""
+				}
+				if len(domainConfig.BlockWindows) == 0 || utils.InAnyWindow(domainConfig.BlockWindows, now) {
+					// Domain is blocked and cached
+					slog.Debug("Cache hit: domain is blocked", "host", host, "matched", checkDomain)
+					return true, checkDomain
+				}
+				return false, ""
 			}
-			// Domain was checked before and is not blocked
+			// Domain was checked before and is not in config
 			slog.Debug("Cache hit: domain not blocked", "host", host)
 			return false, ""
 		}
@@ -134,10 +148,9 @@ func isHostBlocked(host string) (bool, string) {
 		log.Printf("Failed to load config for domain check: %v", err)
 		return false, ""
 	}
-
-	now := time.Now()
-	currentDay := now.Weekday().String()[:3]
-	currentTime := now.Format("15:04")
+	if !freshCfg.Domains.Enabled {
+		return false, ""
+	}
 
 	// Check each potential domain match
 	domainCache.mu.Lock()
@@ -147,34 +160,22 @@ func isHostBlocked(host string) (bool, string) {
 		// Find in config
 		for _, configDomain := range freshCfg.Domains.List {
 			if configDomain.Name == checkDomain {
-				// Check if domain is currently blocked
-				// Domains without time windows are permanently blocked by default
-				isBlocked := false
-
-				if len(configDomain.BlockWindows) == 0 {
-					// No block windows = always blocked
-					isBlocked = true
-				} else {
-					// Check block windows
-					for _, window := range configDomain.BlockWindows {
-						if slices.Contains(window.Days, currentDay) && utils.IsInTimeWindow(currentTime, window.Start, window.End) {
-							isBlocked = true
-							break
-						}
-					}
+				// Cache the domain config so future window flips evaluate accurately.
+				cachedDomain := configDomain // Copy
+				domainCache.domains[checkDomain] = &cachedDomain
+				if configDomain.Unblockable && enforcement.IsTempUnblocked(checkDomain, now) {
+					return false, ""
 				}
-
-				if isBlocked {
-					// Cache the domain config
-					cachedDomain := configDomain // Copy
-					domainCache.domains[checkDomain] = &cachedDomain
+				// Domains without time windows are permanently blocked by default.
+				if len(configDomain.BlockWindows) == 0 || utils.InAnyWindow(configDomain.BlockWindows, now) {
 					slog.Debug("Cached blocked domain", "domain", checkDomain)
 					return true, checkDomain
 				}
+				return false, ""
 			}
 		}
 
-		// Cache negative result (domain not blocked)
+		// Cache negative result (domain not in config)
 		domainCache.domains[checkDomain] = nil
 	}
 
@@ -224,6 +225,28 @@ func executeWebTrackingCommand(cfg *config.Config, host string, r *http.Request)
 }
 
 // HandleKeywordsRequest returns the current keyword configuration for browser extensions.
+// effectiveKeywordsPayload returns the keyword response served by /keywords and
+// /keywords-stream. When content monitoring is disabled it returns empty arrays
+// (still HTTP 200) so extensions clear cached rules instead of keeping stale or
+// hardcoded fallback defaults.
+func effectiveKeywordsPayload(cfg *config.Config) map[string]any {
+	urlKeywords := []string{}
+	combinedContentKeywords := []string{}
+	if cfg.Content.Monitoring.Enabled {
+		if len(cfg.Content.Keywords.URLKeywords) > 0 {
+			urlKeywords = cfg.Content.Keywords.URLKeywords
+		}
+		combinedContentKeywords = make([]string, 0, len(cfg.Content.Keywords.ContentKeywords)+len(cfg.Content.Keywords.URLKeywords))
+		combinedContentKeywords = append(combinedContentKeywords, cfg.Content.Keywords.ContentKeywords...)
+		combinedContentKeywords = append(combinedContentKeywords, cfg.Content.Keywords.URLKeywords...)
+	}
+	return map[string]any{
+		"url_keywords":     urlKeywords,
+		"content_keywords": combinedContentKeywords,
+		"whitelist":        effectiveWhitelist(cfg),
+	}
+}
+
 func HandleKeywordsRequest(cfg *config.Config, w http.ResponseWriter, r *http.Request) {
 	// Only accept GET requests
 	if r.Method != http.MethodGet {
@@ -237,17 +260,7 @@ func HandleKeywordsRequest(cfg *config.Config, w http.ResponseWriter, r *http.Re
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 	w.Header().Set("Content-Type", "application/json")
 
-	// Combine content keywords with URL keywords
-	combinedContentKeywords := make([]string, 0, len(cfg.Content.Keywords.ContentKeywords)+len(cfg.Content.Keywords.URLKeywords))
-	combinedContentKeywords = append(combinedContentKeywords, cfg.Content.Keywords.ContentKeywords...)
-	combinedContentKeywords = append(combinedContentKeywords, cfg.Content.Keywords.URLKeywords...)
-
-	// Create response with keywords
-	response := map[string]interface{}{
-		"url_keywords":     cfg.Content.Keywords.URLKeywords,
-		"content_keywords": combinedContentKeywords,
-		"whitelist":        effectiveWhitelist(cfg),
-	}
+	response := effectiveKeywordsPayload(cfg)
 
 	// Encode and send response
 	if err := json.NewEncoder(w).Encode(response); err != nil {
@@ -256,7 +269,7 @@ func HandleKeywordsRequest(cfg *config.Config, w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	slog.Debug("Keywords request served", "url_keywords_count", len(cfg.Content.Keywords.URLKeywords), "content_keywords_count", len(combinedContentKeywords))
+	slog.Debug("Keywords request served", "monitoring_enabled", cfg.Content.Monitoring.Enabled)
 }
 
 // HandleReportRequest processes content monitoring reports from browser extensions.
@@ -364,17 +377,8 @@ func HandleSSERequest(cfg *config.Config, w http.ResponseWriter, r *http.Request
 
 	slog.Debug("SSE client connected", "total_clients", state.GetSSEClientCount())
 
-	// Combine content keywords with URL keywords for initial send
-	combinedContentKeywords := make([]string, 0, len(cfg.Content.Keywords.ContentKeywords)+len(cfg.Content.Keywords.URLKeywords))
-	combinedContentKeywords = append(combinedContentKeywords, cfg.Content.Keywords.ContentKeywords...)
-	combinedContentKeywords = append(combinedContentKeywords, cfg.Content.Keywords.URLKeywords...)
-
 	// Send initial keywords
-	initialKeywords := map[string]interface{}{
-		"url_keywords":     cfg.Content.Keywords.URLKeywords,
-		"content_keywords": combinedContentKeywords,
-		"whitelist":        effectiveWhitelist(cfg),
-	}
+	initialKeywords := effectiveKeywordsPayload(cfg)
 	if keywordsJSON, err := json.Marshal(initialKeywords); err == nil {
 		fmt.Fprintf(w, "data: %s\n\n", keywordsJSON)
 		w.(http.Flusher).Flush()

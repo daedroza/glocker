@@ -49,11 +49,14 @@ func TestLogBlockedAccessRoundTrips(t *testing.T) {
 
 func TestHandleKeywordsRequest(t *testing.T) {
 	cfg := &config.Config{
-		Content: config.ContentConfig{Keywords: config.ExtensionKeywordsConfig{
-			URLKeywords:     []string{"gambling", "gaming"},
-			ContentKeywords: []string{"adult", "explicit"},
-			Whitelist:       []string{"work.com", "news.com"},
-		}},
+		Content: config.ContentConfig{
+			Monitoring: config.ContentMonitoringConfig{Enabled: true},
+			Keywords: config.ExtensionKeywordsConfig{
+				URLKeywords:     []string{"gambling", "gaming"},
+				ContentKeywords: []string{"adult", "explicit"},
+				Whitelist:       []string{"work.com", "news.com"},
+			},
+		},
 	}
 
 	req := httptest.NewRequest("GET", "/keywords", nil)
@@ -94,6 +97,83 @@ func TestHandleKeywordsRequest_MethodNotAllowed(t *testing.T) {
 
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("Expected status 405, got %d", w.Code)
+	}
+}
+
+func TestHandleKeywordsRequest_DisabledReturnsEmptyArrays(t *testing.T) {
+	cfg := &config.Config{
+		Content: config.ContentConfig{
+			Monitoring: config.ContentMonitoringConfig{Enabled: false},
+			Keywords: config.ExtensionKeywordsConfig{
+				URLKeywords:     []string{"gambling"},
+				ContentKeywords: []string{"casino"},
+				Whitelist:       []string{"work.com"},
+			},
+		},
+	}
+
+	req := httptest.NewRequest("GET", "/keywords", nil)
+	w := httptest.NewRecorder()
+	HandleKeywordsRequest(cfg, w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected status 200 when disabled, got %d", w.Code)
+	}
+	var resp struct {
+		URLKeywords     []string `json:"url_keywords"`
+		ContentKeywords []string `json:"content_keywords"`
+		Whitelist       []string `json:"whitelist"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.URLKeywords == nil || len(resp.URLKeywords) != 0 {
+		t.Errorf("url_keywords = %#v, want empty non-nil slice", resp.URLKeywords)
+	}
+	if resp.ContentKeywords == nil || len(resp.ContentKeywords) != 0 {
+		t.Errorf("content_keywords = %#v, want empty non-nil slice", resp.ContentKeywords)
+	}
+	if len(resp.Whitelist) != 2 {
+		t.Errorf("whitelist = %v, want 2 entries", resp.Whitelist)
+	}
+}
+
+func TestHandleWebTrackingRequest_DomainsDisabled(t *testing.T) {
+	ClearDomainCache()
+	domainCache.mu.Lock()
+	domainCache.domains["blocked.example"] = &config.Domain{Name: "blocked.example"}
+	domainCache.mu.Unlock()
+	t.Cleanup(ClearDomainCache)
+
+	cfg := &config.Config{Domains: config.DomainsConfig{Enabled: false}}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "blocked.example"
+	w := httptest.NewRecorder()
+
+	HandleWebTrackingRequest(cfg, w, req)
+
+	if w.Code != http.StatusOK || w.Body.String() != "OK" {
+		t.Errorf("got %d %q, want 200 OK when domains disabled", w.Code, w.Body.String())
+	}
+}
+
+func TestIsHostBlocked_HonorsTempUnblock(t *testing.T) {
+	ClearDomainCache()
+	state.SetTempUnblocks(nil)
+	domainCache.mu.Lock()
+	domainCache.domains["unblockable.example"] = &config.Domain{Name: "unblockable.example", Unblockable: true}
+	domainCache.mu.Unlock()
+	t.Cleanup(func() {
+		ClearDomainCache()
+		state.SetTempUnblocks(nil)
+	})
+
+	if blocked, _ := isHostBlocked("unblockable.example"); !blocked {
+		t.Fatal("expected cached unblockable domain to be blocked without temp unblock")
+	}
+	state.AddTempUnblock("unblockable.example", time.Now().Add(10*time.Minute))
+	if blocked, _ := isHostBlocked("unblockable.example"); blocked {
+		t.Fatal("expected cached unblockable domain to be allowed during temp unblock")
 	}
 }
 
