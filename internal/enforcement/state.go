@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"glocker/internal/browserpolicy"
 	"glocker/internal/config"
 	"glocker/internal/state"
 	"glocker/internal/sudoplan"
@@ -56,6 +57,10 @@ type EnforcementState struct {
 	// AllowedSudoersLine so EnforcementCheck retries until it succeeds.
 	sudoersRestoreFailed bool
 
+	// Browser policy sync state
+	lastBrowserPoliciesActive bool
+	browserPoliciesFailed     bool
+
 	// Last enforcement time
 	lastEnforcement time.Time
 
@@ -82,7 +87,9 @@ func InitialEnforcement(cfg *config.Config) {
 	state.ReconcileFocus(now)
 
 	domainsActive := cfg.Focus.Domains && state.FocusActiveAt(now)
+	policiesActive := cfg.Focus.BrowserPolicies && state.FocusActiveAt(now)
 	lastDomainsActive := domainsActive
+	var blockedForPolicies []string
 	var timeWindowState map[string]bool
 	if domainsActive {
 		// Cache the list of domains with time windows (small list, typically <10)
@@ -110,6 +117,9 @@ func InitialEnforcement(cfg *config.Config) {
 
 		// Get domains to block
 		blockedDomains := GetDomainsToBlock(cfg, now)
+		if policiesActive {
+			blockedForPolicies = blockedDomains
+		}
 		log.Printf("Initial enforcement: %d domains to block", len(blockedDomains))
 
 		// Build and write hosts file
@@ -139,6 +149,9 @@ func InitialEnforcement(cfg *config.Config) {
 		cfg.Domains.List = nil
 		log.Printf("Cleared %d domains from memory (kept %d time-window domains cached)", domainCount, len(timeWindowDomains))
 	} else {
+		if policiesActive {
+			blockedForPolicies = GetDomainsToBlock(cfg, now)
+		}
 		// Reconcile downward: strip any stale glocker block left in hosts when
 		// domain blocking was turned off between restarts.
 		if err := CleanupHostsFile(cfg); err != nil {
@@ -156,6 +169,20 @@ func InitialEnforcement(cfg *config.Config) {
 		timeWindowState = make(map[string]bool)
 		cfg.Domains.List = nil
 		log.Println("Initial enforcement: domain blocking disabled (hosts file cleaned)")
+	}
+
+	// Sync optional extension-free browser policies
+	browserPoliciesFailed := false
+	if policiesActive {
+		if err := browserpolicy.Sync(blockedForPolicies); err != nil {
+			log.Printf("ERROR syncing browser policies: %v", err)
+			browserPoliciesFailed = true
+		}
+	} else {
+		if err := browserpolicy.Remove(); err != nil {
+			log.Printf("ERROR removing browser policies: %v", err)
+			browserPoliciesFailed = true
+		}
 	}
 
 	// Update sudoers
@@ -193,6 +220,8 @@ func InitialEnforcement(cfg *config.Config) {
 	enforcementState.lastTempUnblockCount = tempUnblockCount
 	enforcementState.lastSudoersLocked = sudoersLocked
 	enforcementState.sudoersRestoreFailed = sudoersRestoreFailed
+	enforcementState.lastBrowserPoliciesActive = policiesActive
+	enforcementState.browserPoliciesFailed = browserPoliciesFailed
 	enforcementState.lastDomainsActive = lastDomainsActive
 	enforcementState.lastEnforcement = now
 	enforcementState.mu.Unlock()
@@ -209,6 +238,7 @@ func EnforcementCheck(cfg *config.Config) {
 	CleanupExpiredUnblocks(now)
 	_, focusChanged := state.ReconcileFocus(now)
 	domainsActive := cfg.Focus.Domains && state.FocusActiveAt(now)
+	policiesActive := cfg.Focus.BrowserPolicies && state.FocusActiveAt(now)
 
 	// Check what changed
 	hostsNeedsUpdate := false
@@ -222,6 +252,8 @@ func EnforcementCheck(cfg *config.Config) {
 	lastDomainsActive := enforcementState.lastDomainsActive
 	expectedHostsHash := enforcementState.expectedHostsHash
 	sudoersRestoreFailed := enforcementState.sudoersRestoreFailed
+	lastBrowserPoliciesActive := enforcementState.lastBrowserPoliciesActive
+	browserPoliciesFailed := enforcementState.browserPoliciesFailed
 	enforcementState.mu.RUnlock()
 
 	cleanupFailed := false
@@ -306,6 +338,8 @@ func EnforcementCheck(cfg *config.Config) {
 
 	// Apply updates if needed
 	hostsUpdateFailed := false
+	var reloadedBlockedDomains []string
+	haveReloadedDomains := false
 	if hostsNeedsUpdate {
 		log.Printf("Hosts update needed: %s", reason)
 
@@ -337,6 +371,8 @@ func EnforcementCheck(cfg *config.Config) {
 				enforcementState.mu.Unlock()
 			}
 			blockedDomains := GetDomainsToBlock(freshCfg, now)
+			reloadedBlockedDomains = blockedDomains
+			haveReloadedDomains = true
 
 			if freshCfg.Focus.Domains && state.FocusActiveAt(now) {
 				if err := UpdateHosts(freshCfg, blockedDomains, false); err != nil {
@@ -354,6 +390,40 @@ func EnforcementCheck(cfg *config.Config) {
 			}
 
 			// freshCfg goes out of scope here, freeing the domain list
+		}
+	}
+
+	// Sync or remove optional extension-free browser policies.
+	nextBrowserPoliciesFailed := browserPoliciesFailed
+	policiesNeedUpdate := policiesActive != lastBrowserPoliciesActive || browserPoliciesFailed || (policiesActive && (hostsNeedsUpdate || focusChanged))
+	if policiesNeedUpdate {
+		if policiesActive {
+			domains := reloadedBlockedDomains
+			if !haveReloadedDomains {
+				if freshCfg, err := config.LoadConfig(); err != nil {
+					log.Printf("ERROR: Failed to reload config for browser policies: %v", err)
+					nextBrowserPoliciesFailed = true
+				} else {
+					mergeRuntimeDomains(freshCfg)
+					domains = GetDomainsToBlock(freshCfg, now)
+					haveReloadedDomains = true
+				}
+			}
+			if haveReloadedDomains {
+				if err := browserpolicy.Sync(domains); err != nil {
+					log.Printf("ERROR syncing browser policies: %v", err)
+					nextBrowserPoliciesFailed = true
+				} else {
+					nextBrowserPoliciesFailed = false
+				}
+			}
+		} else {
+			if err := browserpolicy.Remove(); err != nil {
+				log.Printf("ERROR removing browser policies: %v", err)
+				nextBrowserPoliciesFailed = true
+			} else {
+				nextBrowserPoliciesFailed = false
+			}
 		}
 	}
 
@@ -398,6 +468,8 @@ func EnforcementCheck(cfg *config.Config) {
 	enforcementState.lastTempUnblockCount = nextTempUnblockCount
 	enforcementState.lastDomainsActive = nextLastDomainsActive
 	enforcementState.sudoersRestoreFailed = sudoersRestoreFailed
+	enforcementState.lastBrowserPoliciesActive = policiesActive
+	enforcementState.browserPoliciesFailed = nextBrowserPoliciesFailed
 	if cfg.Focus.Sudoers {
 		enforcementState.lastSudoersLocked = sudoersLocked
 	}

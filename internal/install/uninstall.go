@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"glocker/internal/browserpolicy"
 	"glocker/internal/config"
 	"glocker/internal/enforcement"
 	"glocker/internal/state"
@@ -75,6 +76,13 @@ func RestoreSystemChanges(cfg *config.Config) error {
 		log.Printf("   Warning: couldn't remove Chrome extension: %v", err)
 	} else {
 		log.Println("✓ Chrome extension policies removed")
+	}
+
+	log.Println("Removing focus browser policies...")
+	if err := browserpolicy.Remove(); err != nil {
+		log.Printf("   Warning: couldn't remove focus browser policies: %v", err)
+	} else {
+		log.Println("✓ Focus browser policies removed")
 	}
 
 	// Clean up the GNOME window-bridge extension (self-skips if not installed).

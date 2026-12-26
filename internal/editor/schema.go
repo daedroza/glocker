@@ -68,6 +68,7 @@ func sections() []*section {
 		}},
 		{title: "Focus", help: "Which blockers turn on during a focus session (`glocker -focus 30m` / `permanent`).", path: []string{"focus"}, fields: []field{
 			{key: "domains", label: "Domain blocking", kind: kBool, help: "Block configured domains while focus is active."},
+			{key: "browser_policies", label: "Browser policies", kind: kBool, help: "Manage extension-free Firefox and Chromium URL block policies while focus is active."},
 			{key: "programs", label: "Program blocking", kind: kBool, help: "Kill configured programs while focus is active."},
 			{key: "sudoers", label: "Sudo blocking", kind: kBool, help: "Restrict sudo while focus is active."},
 			{key: "violation_tracking", label: "Violation tracking", kind: kBool, help: "Count violations and run the lock command while focus is active."},

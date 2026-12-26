@@ -212,6 +212,7 @@ type FocusConfig struct {
 	Programs          bool `yaml:"programs"`
 	Sudoers           bool `yaml:"sudoers"`
 	ViolationTracking bool `yaml:"violation_tracking"`
+	BrowserPolicies   bool `yaml:"browser_policies"`
 }
 
 // MindfulTier overrides base mindful typing-challenge parameters for one

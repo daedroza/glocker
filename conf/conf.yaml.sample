@@ -41,6 +41,7 @@ user: "yourusername"
 # `permanent`). While focus is idle or paused, none of these blockers run.
 focus:
   domains: false
+  browser_policies: false
   programs: false
   sudoers: false
   violation_tracking: false
