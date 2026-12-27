@@ -46,6 +46,9 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 				if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
 					log.Printf("ERROR restoring allowed sudoers line: %v", err)
 				} else {
+					if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, true); err != nil {
+						log.Printf("ERROR restoring polkit admin rule: %v", err)
+					}
 					SetSudoForceLocked(false)
 				}
 			}

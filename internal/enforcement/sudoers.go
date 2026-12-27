@@ -20,14 +20,18 @@ func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bo
 		return sudoplan.ErrNotTakenOver
 	}
 
+	allowed := !forceBlock && IsSudoAllowed(cfg, now)
 	line := cfg.Sudoers.AllowedSudoersLine
-	if forceBlock || !IsSudoAllowed(cfg, now) {
+	if !allowed {
 		line = cfg.Sudoers.BlockedSudoersLine
 	}
 	if dryRun {
 		return nil
 	}
-	return sudoplan.WriteLine(sys, line)
+	if err := sudoplan.WriteLine(sys, line); err != nil {
+		return err
+	}
+	return sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed)
 }
 
 // IsSudoAllowed reports whether sudo access is allowed at now. Sudo is blocked

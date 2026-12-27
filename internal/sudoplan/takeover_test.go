@@ -15,12 +15,13 @@ func fakeSystem(t *testing.T, osRelease, sudoers, group string, dropIns map[stri
 	t.Helper()
 	dir := t.TempDir()
 	s := System{
-		OSRelease:  filepath.Join(dir, "os-release"),
-		Sudoers:    filepath.Join(dir, "sudoers"),
-		SudoersDir: filepath.Join(dir, "sudoers.d"),
-		GroupFile:  filepath.Join(dir, "group"),
-		Shadow:     filepath.Join(dir, "shadow"),
-		StateDir:   filepath.Join(dir, "var", "sudo"),
+		OSRelease:      filepath.Join(dir, "os-release"),
+		Sudoers:        filepath.Join(dir, "sudoers"),
+		SudoersDir:     filepath.Join(dir, "sudoers.d"),
+		PolkitRulesDir: filepath.Join(dir, "polkit-rules.d"),
+		GroupFile:      filepath.Join(dir, "group"),
+		Shadow:         filepath.Join(dir, "shadow"),
+		StateDir:       filepath.Join(dir, "var", "sudo"),
 	}
 	write := func(p, c string) {
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
@@ -35,6 +36,9 @@ func fakeSystem(t *testing.T, osRelease, sudoers, group string, dropIns map[stri
 	write(s.GroupFile, group)
 	write(s.Shadow, "root:!:20000:0:99999:7:::\n") // locked, as most installers leave it
 	if err := os.MkdirAll(s.SudoersDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.PolkitRulesDir, 0755); err != nil {
 		t.Fatal(err)
 	}
 	for n, c := range dropIns {
@@ -496,5 +500,77 @@ func TestTakeoverRerunDedupsAndKeepsExistingOnFailure(t *testing.T) {
 	}
 	if len(rec.RemovedGroups) != 1 || len(rec.MovedFiles) != 1 {
 		t.Fatalf("record duplicated entries: groups=%v files=%v", rec.RemovedGroups, rec.MovedFiles)
+	}
+}
+
+func TestSyncPolkitAdminAndRestore(t *testing.T) {
+	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n", nil)
+
+	// Allowed writes 40-glocker.rules with mode 0644 and the expected user rule.
+	if err := SyncPolkitAdmin(s, "alice", true); err != nil {
+		t.Fatalf("SyncPolkitAdmin(true): %v", err)
+	}
+	info, err := os.Stat(s.polkitRule())
+	if err != nil {
+		t.Fatalf("expected polkit rule created: %v", err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("polkit rule mode = %o, want 0644", info.Mode().Perm())
+	}
+	if got := read(t, s.polkitRule()); !strings.Contains(got, `return ["unix-user:alice"];`) {
+		t.Fatalf("unexpected polkit rule content:\n%s", got)
+	}
+
+	// Disallowed removes 40-glocker.rules.
+	if err := SyncPolkitAdmin(s, "alice", false); err != nil {
+		t.Fatalf("SyncPolkitAdmin(false): %v", err)
+	}
+	if _, err := os.Stat(s.polkitRule()); !os.IsNotExist(err) {
+		t.Fatalf("expected polkit rule removed when disallowed, err=%v", err)
+	}
+
+	// Missing PolkitRulesDir is a no-op and does not create the directory.
+	missingDir := filepath.Join(t.TempDir(), "no-polkit")
+	noPolkit := System{PolkitRulesDir: missingDir}
+	if err := SyncPolkitAdmin(noPolkit, "alice", true); err != nil {
+		t.Fatalf("SyncPolkitAdmin with missing dir: %v", err)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Fatalf("must not create missing PolkitRulesDir")
+	}
+
+	// Restore removes the polkit rule on success, and keeps it when gpasswd -a fails without fallback.
+	p := plan(t, "ubuntu")
+	a, err := Survey(s, p, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPolkitAdmin(s, "alice", true); err != nil {
+		t.Fatal(err)
+	}
+
+	origRun := s.Run
+	s.Run = func(name string, args ...string) error {
+		if name == "gpasswd" && len(args) > 0 && args[0] == "-a" {
+			return os.ErrPermission
+		}
+		return origRun(name, args...)
+	}
+	if err := Restore(s); err == nil {
+		t.Fatal("expected Restore error when gpasswd -a fails")
+	}
+	if _, err := os.Stat(s.polkitRule()); err != nil {
+		t.Fatalf("polkit rule must be kept when group restore fails without fallback: %v", err)
+	}
+
+	s.Run = origRun
+	if err := Restore(s); err != nil {
+		t.Fatalf("Restore retry failed: %v", err)
+	}
+	if _, err := os.Stat(s.polkitRule()); !os.IsNotExist(err) {
+		t.Fatalf("expected polkit rule removed after successful Restore, err=%v", err)
 	}
 }

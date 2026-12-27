@@ -20,6 +20,10 @@ import (
 // names, which is also why the temp file used while writing it is ignored.
 const DropInName = "glocker"
 
+// PolkitRuleName is glocker's polkit rules drop-in, ordered before distro
+// defaults (e.g. 49-ubuntu-admin.rules, 50-default.rules).
+const PolkitRuleName = "40-glocker.rules"
+
 // ErrNotTakenOver means no takeover is recorded, so glocker isn't the user's
 // sudo path and writing the drop-in would restrict nothing.
 var ErrNotTakenOver = errors.New("sudo control not active: no sudo takeover recorded (run sudo glocker -edit)")
@@ -27,12 +31,13 @@ var ErrNotTakenOver = errors.New("sudo control not active: no sudo takeover reco
 // System holds the paths and command runner the takeover works against, so
 // tests can point it at a fake root.
 type System struct {
-	OSRelease  string
-	Sudoers    string
-	SudoersDir string
-	GroupFile  string
-	Shadow     string
-	StateDir   string // takeover.json + moved/ (mutable state, so under /var)
+	OSRelease      string
+	Sudoers        string
+	SudoersDir     string
+	PolkitRulesDir string
+	GroupFile      string
+	Shadow         string
+	StateDir       string // takeover.json + moved/ (mutable state, so under /var)
 	// Run executes gpasswd and visudo.
 	Run func(name string, args ...string) error
 }
@@ -40,12 +45,13 @@ type System struct {
 // Default is the real system.
 func Default() System {
 	return System{
-		OSRelease:  "/etc/os-release",
-		Sudoers:    config.SudoersPath,
-		SudoersDir: "/etc/sudoers.d",
-		GroupFile:  "/etc/group",
-		Shadow:     "/etc/shadow",
-		StateDir:   "/var/lib/glocker/sudo",
+		OSRelease:      "/etc/os-release",
+		Sudoers:        config.SudoersPath,
+		SudoersDir:     "/etc/sudoers.d",
+		PolkitRulesDir: "/etc/polkit-1/rules.d",
+		GroupFile:      "/etc/group",
+		Shadow:         "/etc/shadow",
+		StateDir:       "/var/lib/glocker/sudo",
 		Run: func(name string, args ...string) error {
 			out, err := exec.Command(name, args...).CombinedOutput()
 			if err != nil {
@@ -57,6 +63,7 @@ func Default() System {
 }
 
 func (s System) dropIn() string     { return filepath.Join(s.SudoersDir, DropInName) }
+func (s System) polkitRule() string { return filepath.Join(s.PolkitRulesDir, PolkitRuleName) }
 func (s System) recordPath() string { return filepath.Join(s.StateDir, "takeover.json") }
 func (s System) movedDir() string   { return filepath.Join(s.StateDir, "moved") }
 
@@ -295,10 +302,14 @@ func Restore(s System) error {
 			errs = append(errs, fmt.Errorf("leaving password sudo for %s: %w", rec.User, err))
 		}
 	}
-	// Do not remove our drop-in if restoring sudo access failed (group restore
-	// failed with no fallback, or fallback write failed) so the user keeps sudo.
+	// Do not remove our drop-in or polkit rule if restoring sudo access failed
+	// (group restore failed with no fallback, or fallback write failed) so the
+	// user keeps admin access.
 	if !fallbackFailed && (!groupFailed || rec.Fallback) {
 		if err := os.Remove(s.dropIn()); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+		if err := RemovePolkitAdmin(s); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -325,6 +336,52 @@ func WriteLine(s System, line string) error {
 	return writeValidated(s, s.dropIn(),
 		"# The glocker sudo window. Rewritten on schedule; removed by glocker -uninstall.\n"+
 			line+" "+config.SudoersMarker+"\n")
+}
+
+// SyncPolkitAdmin writes or removes glocker's polkit admin rule so desktop
+// prompts (GNOME Settings, PackageKit, etc.) accept the taken-over user's
+// password while sudo is allowed, and fall back to denying admin auth while
+// sudo is locked. No-op when PolkitRulesDir does not exist on the host.
+func SyncPolkitAdmin(s System, user string, allowed bool) error {
+	if s.PolkitRulesDir == "" {
+		return nil
+	}
+	if _, err := os.Stat(s.PolkitRulesDir); os.IsNotExist(err) {
+		return nil
+	}
+	rulePath := s.polkitRule()
+	if !allowed || strings.TrimSpace(user) == "" {
+		if err := os.Remove(rulePath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("removing %s: %w", rulePath, err)
+		}
+		return nil
+	}
+	quoted, err := json.Marshal("unix-user:" + user)
+	if err != nil {
+		return fmt.Errorf("encoding polkit user: %w", err)
+	}
+	content := "// Managed by glocker: allow the taken-over user to authenticate for polkit\n" +
+		"// admin prompts while sudo is allowed (outside active focus).\n" +
+		"polkit.addAdminRule(function(action, subject) {\n" +
+		"    return [" + string(quoted) + "];\n" +
+		"});\n"
+	if cur, err := os.ReadFile(rulePath); err == nil && string(cur) == content {
+		return nil
+	}
+	tmp := rulePath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, rulePath); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("replacing %s: %w", rulePath, err)
+	}
+	return nil
+}
+
+// RemovePolkitAdmin removes glocker's polkit admin drop-in if present.
+func RemovePolkitAdmin(s System) error {
+	return SyncPolkitAdmin(s, "", false)
 }
 
 // writeValidated writes a sudoers.d file via a temp copy that visudo checks

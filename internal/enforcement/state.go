@@ -103,6 +103,9 @@ func InitialEnforcement(cfg *config.Config) {
 			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
 				log.Printf("ERROR restoring allowed sudoers line while sudoers is disabled: %v", err)
 				sudoersRestoreFailed = true
+			} else if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, true); err != nil {
+				log.Printf("ERROR restoring polkit admin rule while sudoers is disabled: %v", err)
+				sudoersRestoreFailed = true
 			}
 		}
 	}
@@ -186,6 +189,8 @@ func EnforcementCheck(cfg *config.Config) {
 		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
 			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
 				log.Printf("ERROR retrying restore of allowed sudoers line: %v", err)
+			} else if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, true); err != nil {
+				log.Printf("ERROR retrying restore of polkit admin rule: %v", err)
 			} else {
 				sudoersRestoreFailed = false
 			}

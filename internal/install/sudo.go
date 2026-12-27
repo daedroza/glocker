@@ -60,8 +60,9 @@ func TakeOverSudo(cfg *config.Config) string {
 		return reason
 	}
 
+	allowed := !state.FocusActiveAt(time.Now())
 	line := cfg.Sudoers.AllowedSudoersLine
-	if state.FocusActiveAt(time.Now()) {
+	if !allowed {
 		line = cfg.Sudoers.BlockedSudoersLine
 	}
 
@@ -71,6 +72,9 @@ func TakeOverSudo(cfg *config.Config) string {
 			if err := sudoplan.WriteLine(sys, line); err != nil {
 				log.Printf("⚠️  Couldn't refresh sudoers drop-in: %v", err)
 				return err.Error()
+			}
+			if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed); err != nil {
+				log.Printf("⚠️  Couldn't sync polkit admin rule: %v", err)
 			}
 			_ = sudoplan.SaveStatusReason(sys, "")
 			log.Println("✓ Sudo takeover already in place")
@@ -104,6 +108,9 @@ func TakeOverSudo(cfg *config.Config) string {
 		log.Printf("⚠️  Sudo takeover failed and was rolled back: %v", err)
 		_ = sudoplan.SaveStatusReason(sys, reason)
 		return reason
+	}
+	if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed); err != nil {
+		log.Printf("⚠️  Couldn't sync polkit admin rule: %v", err)
 	}
 	_ = sudoplan.SaveStatusReason(sys, "")
 	if len(actions.Groups) > 0 {
