@@ -5,137 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
-
-	"glocker/internal/utils"
 
 	"github.com/google/renameio/v2"
 )
-
-// extensionURL is where the signed, AMO-published xpi is served. A fresh clone
-// (or any machine without a locally built artifact) fetches it from here, so the
-// force-installed extension is a Mozilla-signed build release Firefox will
-// actually load.
-const extensionURL = "https://glockerapp.com/glocker.xpi"
-
-// installedXpiPath is where the xpi is placed for the enterprise policy's
-// file:// install_url to point at.
-const installedXpiPath = "/usr/local/share/glocker/glocker.xpi"
-
-// CreateFirefoxExtension puts the signed extension xpi at installedXpiPath, ready
-// for InstallFirefoxExtension's policy to force-install it. It prefers a locally
-// built signed artifact (author/dev box), otherwise downloads the signed build
-// from the site.
-//
-// It never falls back to building an unsigned xpi: release Firefox refuses to
-// install an unsigned extension even via enterprise policy, so an unsigned copy
-// would only fail silently later. If no signed xpi can be obtained this returns
-// an error; the caller reports it and continues (enforcement never depends on the
-// extension).
-func CreateFirefoxExtension() error {
-	if err := os.MkdirAll(filepath.Dir(installedXpiPath), 0o755); err != nil {
-		return fmt.Errorf("create xpi dir: %w", err)
-	}
-
-	// 1. A locally built, signed artifact wins (author/dev machine).
-	if src, ok := localSignedXpi(); ok {
-		if err := utils.CopyFile(src, installedXpiPath); err != nil {
-			return fmt.Errorf("copy signed xpi %s: %w", src, err)
-		}
-		log.Printf("✓ Firefox extension installed from %s", src)
-		return nil
-	}
-
-	// 2. Otherwise fetch the signed build published on the site.
-	if err := downloadFile(extensionURL, installedXpiPath); err != nil {
-		// 3. Last resort: an xpi already in place (manually downloaded per the
-		//    README, or left by a previous install) lets an offline re-run work.
-		if fileExists(installedXpiPath) {
-			log.Printf("✓ Using existing Firefox extension at %s (download failed: %v)", installedXpiPath, err)
-			return nil
-		}
-		return fmt.Errorf("fetch signed extension from %s: %w", extensionURL, err)
-	}
-	log.Printf("✓ Firefox extension downloaded from %s", extensionURL)
-	return nil
-}
-
-// localSignedXpi returns the newest signed .xpi in web-ext-artifacts, if any.
-func localSignedXpi() (string, bool) {
-	dir := "extensions/firefox/web-ext-artifacts"
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", false
-	}
-	newest, found := "", false
-	var newestMod int64
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".xpi") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if !found || info.ModTime().UnixNano() > newestMod {
-			newest, newestMod, found = filepath.Join(dir, e.Name()), info.ModTime().UnixNano(), true
-		}
-	}
-	return newest, found
-}
-
-// downloadFile fetches url to dest atomically (temp file + rename). It fails on a
-// non-200 status or an empty body so a captive-portal HTML page can't masquerade
-// as the xpi.
-func downloadFile(url, dest string) error {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %s", resp.Status)
-	}
-
-	tmp := dest + ".download"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	n, copyErr := io.Copy(f, resp.Body)
-	closeErr := f.Close()
-	if copyErr != nil || closeErr != nil || n == 0 {
-		os.Remove(tmp)
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		return fmt.Errorf("empty download")
-	}
-	if err := os.Chmod(tmp, 0o644); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dest)
-}
 
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
 }
 
-// Firefox reads exactly one system policies file, and the machine may already use
-// it for its own policies. So glocker doesn't own the file: it merges its keys in,
-// records what they replaced, and on uninstall puts those values back.
+// Legacy Firefox extension policy paths kept so uninstall cleans up older
+// installs without disturbing other system policies.
 var (
 	firefoxPoliciesPath    = "/etc/firefox/policies/policies.json"
 	firefoxPolicyStatePath = "/var/lib/glocker/firefox-policies.json"
@@ -143,23 +25,13 @@ var (
 
 const firefoxExtensionID = "glocker@nibrahim.net.in"
 
-// firefoxPolicies are the top-level policies glocker sets, besides its own
-// ExtensionSettings entry.
+// firefoxPolicies are the top-level keys older versions merged into policies.json.
 var firefoxPolicies = map[string]json.RawMessage{
 	"DisablePrivateBrowsing": json.RawMessage(`true`),
 }
 
-// firefoxExtensionEntry force-installs the xpi. updates_disabled is per-extension
-// (the global ExtensionUpdate policy would also freeze every other add-on).
-var firefoxExtensionEntry = json.RawMessage(`{
-  "installation_mode": "force_installed",
-  "install_url": "file://` + installedXpiPath + `",
-  "allowed_in_private_browsing": true,
-  "updates_disabled": true
-}`)
-
-// firefoxPolicyState is what install recorded. Prior holds the value each key
-// glocker set had before install; a key missing from it didn't exist and is
+// firefoxPolicyState is what older installs recorded. Prior holds the value each
+// key glocker set had before install; a key missing from it didn't exist and is
 // deleted on uninstall. glocker's ExtensionSettings entry is keyed
 // "ExtensionSettings/<id>".
 type firefoxPolicyState struct {
@@ -168,72 +40,8 @@ type firefoxPolicyState struct {
 
 const firefoxEntryKey = "ExtensionSettings/" + firefoxExtensionID
 
-// InstallFirefoxExtension merges glocker's force-install policy into the system
-// Firefox policies, for all Firefox users on the machine.
-func InstallFirefoxExtension() error {
-	log.Println("Installing Firefox extension via policies...")
-	if err := mergeFirefoxPolicies(firefoxPoliciesPath, firefoxPolicyStatePath); err != nil {
-		return err
-	}
-	log.Printf("✓ Firefox policies merged into %s", firefoxPoliciesPath)
-	log.Println("✓ Firefox extension will be automatically installed on next Firefox launch")
-	return nil
-}
-
-func mergeFirefoxPolicies(policiesPath, statePath string) error {
-	top, policies, settings, err := readFirefoxPolicies(policiesPath)
-	if err != nil {
-		return err
-	}
-
-	// A reinstall keeps the state from the first install: the file now holds
-	// glocker's own values, which aren't the ones to restore.
-	state, err := readFirefoxPolicyState(statePath)
-	if err != nil {
-		return err
-	}
-	if state == nil {
-		state = &firefoxPolicyState{Prior: map[string]json.RawMessage{}}
-		if _, legacy := settings[firefoxExtensionID]; legacy {
-			// Written by a glocker that overwrote the whole file: whatever was
-			// there before is already gone, and its global ExtensionUpdate=false
-			// is glocker's, not the machine's.
-			dropLegacyExtensionUpdate(policies)
-		} else {
-			for name := range firefoxPolicies {
-				if v, ok := policies[name]; ok {
-					state.Prior[name] = v
-				}
-			}
-			if v, ok := settings[firefoxExtensionID]; ok {
-				state.Prior[firefoxEntryKey] = v
-			}
-		}
-		// State before the policies: if the second write fails, uninstall
-		// restores the priors onto an unchanged file, which is harmless.
-		if err := writeJSONAtomic(statePath, state); err != nil {
-			return fmt.Errorf("record prior Firefox policies: %w", err)
-		}
-	}
-
-	for name, v := range firefoxPolicies {
-		policies[name] = v
-	}
-	settings[firefoxExtensionID] = firefoxExtensionEntry
-	if err := setRaw(policies, "ExtensionSettings", settings); err != nil {
-		return err
-	}
-	if err := setRaw(top, "policies", policies); err != nil {
-		return err
-	}
-	if err := writeJSONAtomic(policiesPath, top); err != nil {
-		return fmt.Errorf("write %s: %w", policiesPath, err)
-	}
-	return nil
-}
-
-// UninstallFirefoxExtension removes glocker's Firefox policies (restoring what
-// they replaced) and the XPI file.
+// UninstallFirefoxExtension removes glocker's legacy Firefox extension policies
+// (restoring what they replaced) and the XPI file.
 func UninstallFirefoxExtension() error {
 	// The XPI goes even if the policies can't be unmerged (an unparseable file is
 	// left for its owner): a dangling install_url is harmless.
