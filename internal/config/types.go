@@ -14,8 +14,8 @@ const (
 	GlockdocServicePath = "/etc/systemd/system/glockdoc.service"
 	GlockdocTimerPath   = "/etc/systemd/system/glockdoc.timer"
 	GlockerConfigFile   = "/etc/glocker/config.yaml"
-	// GlockerConfDDir holds the generated blocklist files that config.yaml pulls
-	// in via `!include conf.d/<file>`. Installed alongside the config.
+	// GlockerConfDDir holds included YAML files (such as personal-domains.yaml)
+	// that config.yaml pulls in via `!include conf.d/<file>`.
 	GlockerConfDDir = "/etc/glocker/conf.d"
 	// ConfigBackupDir holds dated copies of the installed config, taken by
 	// -install before it converts or replaces it.
@@ -39,7 +39,6 @@ const (
 	SudoersMarker              = "# GLOCKER-MANAGED"
 	SystemdFile                = "./extras/glocker.service"
 	GlockerSock                = "/var/glocker/glocker.sock" // root:glocker socket; group members may use it
-	EmailCooldownMinutes       = 15                          // Minimum time between emails for the same event type
 )
 
 // Domain represents a domain to be blocked during active focus sessions.

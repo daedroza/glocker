@@ -18,9 +18,8 @@ import (
 type kind int
 
 const (
-	kBool    kind = iota // true/false, always written
-	kFlag                // omitempty bool: false removes the key
-	kInt                 // whole number
+	kBool   kind = iota // true/false, always written
+	kInt                // whole number
 	kStr                 // free text
 	kSecret              // free text, masked
 	kList                // list of strings
@@ -192,14 +191,6 @@ func (a *app) fieldRows(s *section, f field) []row {
 		r.act = func(k string) tea.Cmd {
 			if isToggle(k) {
 				mapSet(mk(), leaf, boolNode(!getBool(get(), leaf)))
-			}
-			return nil
-		}
-	case kFlag:
-		r.value, r.keys = yesNo(getBool(m, leaf)), "space toggle"
-		r.act = func(k string) tea.Cmd {
-			if isToggle(k) {
-				setFlag(mk(), leaf, !getBool(get(), leaf))
 			}
 			return nil
 		}

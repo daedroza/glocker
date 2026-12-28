@@ -22,34 +22,6 @@ func TestGetDomainsToBlock_ReturnsAllConfigured(t *testing.T) {
 	}
 }
 
-func TestGetBlockingReason(t *testing.T) {
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{List: []config.Domain{
-			{Name: "example.com"},
-		}},
-	}
-
-	reason := GetBlockingReason(cfg, "example.com", time.Now())
-	if reason != "always blocked (focus mode)" {
-		t.Errorf("Expected 'always blocked (focus mode)', got '%s'", reason)
-	}
-}
-
-func TestGetBlockingReason_Unknown(t *testing.T) {
-	cfg := &config.Config{
-		Domains: config.DomainsConfig{List: []config.Domain{
-			{Name: "example.com"}, // Some existing domain
-		}},
-	}
-
-	now := time.Now()
-	reason := GetBlockingReason(cfg, "nonexistent.com", now)
-
-	if reason != "unknown blocking rule" {
-		t.Errorf("Expected 'unknown blocking rule', got '%s'", reason)
-	}
-}
-
 func TestIsSudoAllowed_Enabled(t *testing.T) {
 	origFocus := state.FocusStatePath
 	state.FocusStatePath = t.TempDir() + "/focus.json"

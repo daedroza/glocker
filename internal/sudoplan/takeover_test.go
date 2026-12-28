@@ -20,7 +20,6 @@ func fakeSystem(t *testing.T, osRelease, sudoers, group string, dropIns map[stri
 		SudoersDir:     filepath.Join(dir, "sudoers.d"),
 		PolkitRulesDir: filepath.Join(dir, "polkit-rules.d"),
 		GroupFile:      filepath.Join(dir, "group"),
-		Shadow:         filepath.Join(dir, "shadow"),
 		StateDir:       filepath.Join(dir, "var", "sudo"),
 	}
 	write := func(p, c string) {
@@ -34,7 +33,6 @@ func fakeSystem(t *testing.T, osRelease, sudoers, group string, dropIns map[stri
 	write(s.OSRelease, osRelease)
 	write(s.Sudoers, sudoers)
 	write(s.GroupFile, group)
-	write(s.Shadow, "root:!:20000:0:99999:7:::\n") // locked, as most installers leave it
 	if err := os.MkdirAll(s.SudoersDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -190,11 +188,11 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if a.LegacyLine != c.wantLegacyLine || len(a.Groups) != 0 || len(a.Files) != 0 {
-				t.Fatalf("survey = %+v; want no group/file edits", a)
+			if a.LegacyLine != c.wantLegacyLine {
+				t.Fatalf("survey = %+v; want LegacyLine=%v", a, c.wantLegacyLine)
 			}
 			groupBefore := read(t, s.GroupFile)
-			if err := Takeover(s, p, "alice", "", a); err != nil {
+			if err := Takeover(s, p, "alice", a); err != nil {
 				t.Fatal(err)
 			}
 			if !Active(s) {
@@ -265,7 +263,7 @@ func TestTakeoverStripsLegacyLine(t *testing.T) {
 	if err != nil || !a.LegacyLine {
 		t.Fatalf("survey = %+v, %v; want LegacyLine", a, err)
 	}
-	if err := Takeover(s, plan(t, "fedora"), "alice", "", a); err != nil {
+	if err := Takeover(s, plan(t, "fedora"), "alice", a); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, s.Sudoers); strings.Contains(got, "GLOCKER-MANAGED") || !strings.HasSuffix(got, "\n") {

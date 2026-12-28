@@ -16,7 +16,7 @@ import (
 )
 
 // RestoreSystemChanges removes all glocker modifications and restores the system to its original state.
-// This includes cleaning the hosts file, sudoers, Firefox extension, and removing config files.
+// This includes clearing focus state, sudoers, browser policies, legacy extensions, and config files.
 func RestoreSystemChanges(cfg *config.Config) error {
 	log.Println("╔════════════════════════════════════════════════╗")
 	log.Println("║           RESTORING SYSTEM CHANGES             ║")
@@ -87,7 +87,7 @@ func RestoreSystemChanges(cfg *config.Config) error {
 		log.Println("✓ Config file removed")
 	}
 
-	// Remove the conf.d blocklist files so the config directory below is empty
+	// Remove conf.d include files so the config directory below is empty
 	// and can be cleaned up.
 	if entries, err := os.ReadDir(config.GlockerConfDDir); err == nil {
 		for _, e := range entries {
@@ -95,7 +95,7 @@ func RestoreSystemChanges(cfg *config.Config) error {
 			_ = os.Remove(p)
 		}
 		if err := os.Remove(config.GlockerConfDDir); err == nil {
-			log.Println("✓ conf.d blocklists removed")
+			log.Println("✓ conf.d files removed")
 		}
 	}
 

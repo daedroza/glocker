@@ -15,12 +15,12 @@ makes turning it off slow and deliberate, and logs your usage.
 - **Focus sessions**: start with `glocker -focus <duration|permanent>`, pause
   with `glocker -pause <duration|permanent>` (gated by a typing challenge), or
   end a pause early with `glocker -resume`.
-- **Site blocking** through `/etc/hosts` while focus is active (plus optional
-  extension-free browser URL block policies).
+- **Site blocking** via extension-free managed browser URL block policies
+  (Firefox and Chromium-family browsers) while focus is active.
 - **Program blocking**: listed programs are killed while focus is active.
-- **Sudo blocking**: sudo is restricted while focus is active (Debian, Ubuntu,
-  Fedora, Omarchy, Arch).
-- **Browser extension** for Firefox and Chrome that blocks pages by keyword.
+- **Sudo blocking**: restricts sudo via `/etc/sudoers.d/zz-glocker` (`!ALL`) and
+  a focus-only polkit rule while focus is active, keeping your user in its
+  admin group so native sudo and desktop polkit work untouched outside focus.
 - **Screen lock** after repeated violations (`glocklock`).
 - **Slow uninstall**: a stated reason and a typing challenge.
 - **Usage tracking** of the focused window (X11, GNOME, KDE Plasma, Hyprland),
@@ -35,8 +35,8 @@ curl -fsSL https://glockerapp.com/glocker-installer.sh | sh
 glocker -status
 ```
 
-To change the config afterwards, use the built-in editor inside your sudo window
-(without sudo it opens read-only):
+To change the config afterwards, use the built-in editor while focus is paused
+or idle (without sudo it opens read-only):
 
 ```bash
 sudo glocker -edit
@@ -49,18 +49,17 @@ sudoedit /etc/glocker/config.yaml
 sudo systemctl restart glocker
 ```
 
-To build from source (Go 1.26+, python3 for the blocklist script):
+To build from source (Go 1.26+):
 
 ```bash
 make init            # write conf/conf.yaml from the sample
 $EDITOR conf/conf.yaml
-make full-install
+make install
 ```
 
 Uninstall with `sudo glocker -uninstall "reason"`.
 
-Requires Linux with systemd and root to install. The content-blocking extension
-needs Firefox or Chrome/Chromium.
+Requires Linux with systemd and root to install.
 
 ## Verifying a release
 

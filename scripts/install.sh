@@ -42,8 +42,7 @@ else
 	fi
 fi
 
-# 2. System install (root). sudo prompts on the terminal itself. Blocklists are
-#    bundled in conf/conf.d/, so -install wires them in — no download needed.
+# 2. System install (root). sudo prompts on the terminal itself.
 #    -install checks the installed config's version first and stops, changing
 #    nothing, if it can't be converted. A conf/conf.yaml from step 1 replaces the
 #    installed config (backed up first); without one the installed config is kept.
@@ -54,27 +53,26 @@ sudo ./glocker -install -conf conf/conf.yaml -replace-config
 if [ -n "$upgrade" ]; then
 	cat <<'EOF'
 
-Done. glocker upgraded — run `glocker` to see what's blocked.
-Restart Firefox/Chrome to pick up the updated content-blocker.
+Done. glocker upgraded — run `glocker` to see current status.
 EOF
 	exit 0
 fi
 
 cat <<'EOF'
 
-Done. glocker is installed and running — run `glocker` to see what's blocked.
+Done. glocker is installed and running — run `glocker` to see current status.
 
-To review or change your sites, forbidden programs and focus settings (while focus is paused or idle):
+All blockers start disabled by default. To enable blockers and edit your sites,
+forbidden programs, and focus settings (while focus is paused or idle):
 
   sudo glocker -edit
 
 Without sudo it opens read-only. The config is /etc/glocker/config.yaml, with your
 own sites in /etc/glocker/conf.d/personal-domains.yaml.
 
-More: https://glockerapp.com/habits.html
+Start a focus session with `glocker -focus 30m` (or `permanent`).
 
-The browser content-blocker is force-installed by policy — restart Firefox/Chrome
-to pick it up.
+More: https://glockerapp.com/habits.html
 
 Usage tracking syncs to the hosted dashboard at https://my.glockerapp.com. To run
 the tracker (glockpeek) on your own machine, build from source:

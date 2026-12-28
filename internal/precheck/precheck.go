@@ -447,47 +447,6 @@ func checkManagedUserSudoGroup(sudoersMain, sudoersDir, managedUser string) Find
 	return f
 }
 
-func plural(s []string) string {
-	if len(s) == 1 {
-		return "s"
-	}
-	return ""
-}
-
-// BlanketSudoGroups returns the groups that have an UNRESTRICTED sudo grant
-// (`%group … = … ALL`) in sudoers — the ones that fully bypass the window. A
-// command-scoped grant (`%group … = … /usr/bin/foo`) is not blanket and is ignored.
-func BlanketSudoGroups(mainPath, dir string) map[string]bool {
-	out := map[string]bool{}
-	files := []string{mainPath}
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				files = append(files, filepath.Join(dir, e.Name()))
-			}
-		}
-	}
-	for _, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			t := strings.TrimSpace(line)
-			if !strings.HasPrefix(t, "%") || !strings.Contains(t, "ALL=") || !GrantIsBlanket(t) {
-				continue
-			}
-			name := t[1:]
-			if i := strings.IndexAny(name, " \t"); i >= 0 {
-				name = name[:i]
-			}
-			// %group and %:nonunix, and #gid forms — normalise a leading ':' away.
-			out[strings.TrimPrefix(name, ":")] = true
-		}
-	}
-	return out
-}
-
 // GrantIsBlanket reports whether a sudoers line's command spec is exactly ALL
 // (optionally behind NOPASSWD:/PASSWD:), i.e. it grants every command.
 func GrantIsBlanket(line string) bool {

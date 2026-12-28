@@ -1,13 +1,11 @@
-// Package sudoplan takes over the managed user's sudo access so glocker's
-// schedule is the only way to root, and gives it back exactly on uninstall.
+// Package sudoplan manages focus-time sudo blocking via a last-match-wins
+// /etc/sudoers.d/zz-glocker (!ALL) negation drop-in and a focus-only polkit
+// rule (/etc/polkit-1/rules.d/00-glocker.rules).
 //
-// glocker never edits /etc/sudoers. It owns one drop-in, /etc/sudoers.d/glocker,
-// holding either the allowed or the blocked line. Whatever the distro used to
-// give the first user sudo — an admin group, a per-user drop-in — is taken away
-// at install and recorded, so uninstall can put back what was there.
-//
-// Support is explicit: each distro family has a Plan below. Anything else gets
-// no takeover, and so no sudo window (blocking and the rest still work).
+// glocker never edits /etc/sudoers or /etc/group: the user stays in their
+// distro admin group (sudo/wheel) so native sudo and desktop polkit work
+// untouched outside active focus. Legacy gpasswd -d takeovers are migrated
+// automatically on install/edit and restored on uninstall.
 package sudoplan
 
 import (

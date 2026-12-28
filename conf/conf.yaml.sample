@@ -103,13 +103,14 @@ content:
       # add any sites that should never be scanned or blocked
 
 # ── Blocking: privileges (sudo) ───────────────────────────────────────────────
-# Sudoers control — the REAL enforcement. While focus is active the blocked line
-# applies; when focus is idle or paused the allowed line applies. Keep the
-# blocked line limited to sudo you genuinely need; do NOT leave yourself able to
-# edit /etc/hosts, /etc/sudoers, or remove glocker.
-# Install takes over your sudo access (Debian, Ubuntu, Fedora, Omarchy and Arch
-# only) so these lines, in /etc/sudoers.d/glocker, are your only sudo path;
-# uninstall gives the original back. Elsewhere sudo is left alone.
+# Sudoers control — the REAL enforcement. Your user stays in its admin group
+# (sudo/wheel) so native sudo and desktop polkit work untouched outside active
+# focus. While focus is active, glocker writes /etc/sudoers.d/zz-glocker (!ALL
+# plus blocked_sudoers_line) and a focus-only polkit rule
+# (/etc/polkit-1/rules.d/00-glocker.rules); when focus is idle or paused, both
+# are removed. Keep blocked_sudoers_line limited to sudo you genuinely need;
+# do NOT leave yourself able to edit /etc/sudoers, browser policies, or remove
+# glocker.
 sudoers:
   allowed_sudoers_line: "yourusername ALL=(ALL) ALL"
   blocked_sudoers_line: "yourusername ALL=(ALL) NOPASSWD: /usr/sbin/pm-suspend, /usr/bin/journalctl"

@@ -59,12 +59,6 @@ func TestLoadClassifiesIncludes(t *testing.T) {
 	if len(d.Personal) != 1 || d.Personal[0].Rel != "conf.d/personal-domains.yaml" {
 		t.Fatalf("personal = %+v", d.Personal)
 	}
-	if len(d.Packs) != 2 || !d.Packs[0].Enabled || d.Packs[0].Name != "big" || d.Packs[1].Enabled {
-		t.Fatalf("packs = %+v %+v", d.Packs[0], d.Packs[1])
-	}
-	if d.Packs[0].Count != 2 {
-		t.Errorf("count = %d", d.Packs[0].Count)
-	}
 	names := []string{}
 	for _, e := range d.Domains() {
 		names = append(names, getStr(e.Node, "name"))
@@ -122,22 +116,6 @@ func TestMissingPersonalFileIsCreated(t *testing.T) {
 	}
 	if !found {
 		t.Error("news.com not in reloaded config")
-	}
-}
-
-func TestTogglePack(t *testing.T) {
-	d, err := Load(setup(t, true))
-	must(t, err)
-	d.TogglePack(d.Packs[0]) // disable big
-	d.TogglePack(d.Packs[1]) // enable other
-	ch, err := d.Changes()
-	must(t, err)
-	out := string(ch[0].New)
-	if strings.Contains(out, "domains-big.yaml") || !strings.Contains(out, "!include conf.d/domains-other.yaml") {
-		t.Errorf("toggle result:\n%s", out)
-	}
-	if !strings.Contains(out, "# top comment") || !strings.Contains(out, "# kept inline") {
-		t.Errorf("comments lost:\n%s", out)
 	}
 }
 

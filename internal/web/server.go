@@ -48,11 +48,8 @@ func StartWebTrackingServer(cfg *config.Config) {
 	// (cmd/glockpeek), not the daemon. The daemon's web server only handles
 	// browser-extension traffic here.
 
-	// Bind loopback only (both v4 AND v6): the extension uses 127.0.0.1, and
-	// hosts-blocked domains resolve to BOTH 127.0.0.1 and ::1 (see
-	// enforcement/hosts.go), so a client reaching the blocked page over ::1 must
-	// still be served + recorded. But NOT all interfaces — ":80"/":443" exposed
-	// /keywords, /report and the blocked-page command trigger to the whole LAN.
+	// Bind loopback only (both v4 and v6) so /keywords, /keywords-stream,
+	// /report, and /blocked are never exposed to the LAN.
 	for _, addr := range []string{"127.0.0.1:80", "[::1]:80"} {
 		addr := addr
 		go func() {

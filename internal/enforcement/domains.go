@@ -31,14 +31,3 @@ func GetDomainsToBlock(cfg *config.Config, now time.Time) []string {
 
 	return blocked
 }
-
-// GetBlockingReason returns a human-readable string explaining why a domain is blocked.
-func GetBlockingReason(cfg *config.Config, domain string, _ time.Time) string {
-	for _, configDomain := range cfg.Domains.List {
-		if configDomain.Name == domain {
-			return "always blocked (focus mode)"
-		}
-	}
-
-	return "unknown blocking rule"
-}

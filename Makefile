@@ -257,20 +257,20 @@ release-extensions: sign-extensions deploy-extensions ## Sign and publish both b
 # Point at a different key with MINISIGN_KEY=/path/to/key.
 MINISIGN_KEY ?= $(HOME)/.minisign/glocker.key
 RELEASE_DIR := dist/release
-# Prebuilt install tarball (the curl|sh path): binaries + bundled blocklists +
-# conf sample + extras + the packed install.sh, so it installs with no Go and no
-# source tree. It rides the same SHA256SUMS + minisign signature as the binaries.
+# Prebuilt install tarball (the curl|sh path): binaries + conf sample + extras +
+# the packed install.sh, so it installs with no Go and no source tree. It rides
+# the same SHA256SUMS + minisign signature as the binaries.
 TARBALL_NAME  := glocker-$(VERSION)-linux-amd64
 TARBALL       := $(TARBALL_NAME).tar.gz
-# Stage the binaries in $(1) with the bundled blocklists, conf sample, extras and
-# install.sh, and pack $(1)/$(TARBALL). Shared by release and dev-tarball.
+# Stage the binaries in $(1) with the conf sample, extras and install.sh, and
+# pack $(1)/$(TARBALL). Shared by release and dev-tarball.
 define pack_tarball
 	rm -rf $(1)/$(TARBALL_NAME) && mkdir -p $(1)/$(TARBALL_NAME)/conf/conf.d $(1)/$(TARBALL_NAME)/extras $(1)/$(TARBALL_NAME)/extensions
 	@# glockpeek (the local tracker/dashboard) is left out — it's ~half the size and
 	@# hosted users sync to my.glockerapp.com. Self-hosters build it from source.
 	cp $(1)/glocker $(1)/glocklock $(1)/glockdoc $(1)/$(TARBALL_NAME)/
 	cp conf/conf.yaml.sample $(1)/$(TARBALL_NAME)/conf/
-	cp conf/conf.d/domains-*.yaml conf/conf.d/personal-domains.yaml.sample $(1)/$(TARBALL_NAME)/conf/conf.d/
+	cp conf/conf.d/personal-domains.yaml.sample $(1)/$(TARBALL_NAME)/conf/conf.d/
 	cp extras/glocker.service extras/lock-background.png $(1)/$(TARBALL_NAME)/extras/
 	@# Usage-tracking bridges for GNOME/Wayland and KDE/KWin: glocker -install copies
 	@# them into the desktop user's home (relative to this tarball root), so without
@@ -297,8 +297,7 @@ release: ## Build + checksum + minisign the release binaries from the tag on HEA
 	@echo "  gh release create $(VERSION) $(RELEASE_DIR)/* -R glocker-app/glocker --target master --title $(VERSION)"
 
 DEV_DIR := dist/dev
-dev-tarball: test-deps ## Build an unsigned install tarball into dist/dev (for VM tests; uses the blocklists already in conf/conf.d)
-	@ls conf/conf.d/domains-*.yaml >/dev/null 2>&1 || { echo "no blocklists in conf/conf.d — run make update-blocklists first"; exit 1; }
+dev-tarball: test-deps ## Build an unsigned install tarball into dist/dev (for VM tests)
 	rm -rf $(DEV_DIR) && mkdir -p $(DEV_DIR)
 	for b in glocker glocklock glockdoc; do CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOLDFLAGS) -trimpath -o $(DEV_DIR)/$$b ./cmd/$$b || exit 1; done
 	$(call pack_tarball,$(DEV_DIR))

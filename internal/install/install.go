@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"glocker/internal/config"
-	"glocker/internal/editor"
 	"glocker/internal/envcheck"
 	"glocker/internal/precheck"
 	"glocker/internal/utils"
@@ -109,10 +108,9 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 	// Step 1b: If a glocker daemon is already running, stop it BEFORE swapping
 	// files. Stop→(swap)→start guarantees the new binary actually becomes the
 	// running process (a bare `systemctl start` on an already-active unit is a
-	// no-op). hosts/sudoers enforcement is unaffected — /etc/hosts keeps its block
-	// and sudoers isn't reverted (only -uninstall reverts those), so the only gap
-	// is a few seconds of daemon-driven monitoring (forbidden-program killing)
-	// during the swap.
+	// no-op). Browser policies and sudoers drop-ins stay in place across the
+	// swap (only -uninstall reverts them), so the only gap is a few seconds of
+	// daemon-driven monitoring (forbidden-program killing).
 	if err := exec.Command("systemctl", "is-active", "--quiet", "glocker.service").Run(); err == nil {
 		log.Println("Existing glocker daemon is running — stopping it for in-place upgrade...")
 		if err := exec.Command("systemctl", "stop", "glocker.service").Run(); err != nil {
@@ -178,19 +176,16 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 		log.Printf("Warning: couldn't set config file permissions: %v", err)
 	}
 
-	// Step 3b: Install the generated conf.d/ blocklists that the config pulls in
-	// via !include.
-	installConfD(filepath.Join(filepath.Dir(confPath), "conf.d"))
-	// Only when this install wrote the config itself. On a keep the file on disk
-	// is the user's — recording it would mark their edits as ours, and the next
-	// upgrade would see "unchanged since install" and replace them without asking.
+	// Record checksum only when this install wrote the config itself. On a keep
+	// the file on disk is the user's — recording it would mark their edits as
+	// ours, and the next upgrade would see "unchanged since install" and replace
+	// them without asking.
 	if plan.replace {
 		if err := recordChecksum(systemConfigPaths); err != nil {
 			log.Printf("Warning: couldn't record the config checksum: %v", err)
 		}
 	}
-	// Reload from disk so the rest of the install sees the config as installed,
-	// generated blocklists included.
+	// Reload from disk so the rest of the install sees the config as installed.
 	if c, err := config.LoadFile(config.GlockerConfigFile); err == nil {
 		cfg = *c
 	}
@@ -373,41 +368,6 @@ func InstallGlocker(confPath string, replaceConfig bool) error {
 	log.Println("   Re-run 'sudo glocker -check' anytime to re-audit bypass routes + capabilities.")
 
 	return nil
-}
-
-// installConfD copies the generated conf.d/ blocklist files (the ones the config
-// pulls in with !include) to /etc/glocker/conf.d/, root-owned, replacing the old
-// ones. Editable includes (personal-domains.yaml) are left to the config plan.
-// No-op if conf/conf.d/ is absent (a config with only inline domains).
-// Best-effort — warnings, not failures.
-func installConfD(srcDir string) {
-	entries, err := os.ReadDir(srcDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("Warning: couldn't read %s: %v", srcDir, err)
-		}
-		return
-	}
-	if err := os.MkdirAll(config.GlockerConfDDir, 0o755); err != nil {
-		log.Printf("Warning: couldn't create %s: %v", config.GlockerConfDDir, err)
-		return
-	}
-	installed := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") || !editor.IsGenerated(filepath.Join(srcDir, e.Name())) {
-			continue
-		}
-		dst := filepath.Join(config.GlockerConfDDir, e.Name())
-		if err := utils.CopyFile(filepath.Join(srcDir, e.Name()), dst); err != nil {
-			log.Printf("Warning: couldn't install %s: %v", dst, err)
-			continue
-		}
-		_ = os.Chown(dst, 0, 0)
-		installed++
-	}
-	if installed > 0 {
-		log.Printf("✓ Installed %d conf.d blocklist file(s) to %s", installed, config.GlockerConfDDir)
-	}
 }
 
 // setupLogDir creates the log directory (root-owned) and, one time, moves any

@@ -9,8 +9,8 @@ import (
 )
 
 // includeTag is the custom YAML tag that pulls another file's contents in place.
-// It keeps the hand-edited config small while the big generated lists (blocklists
-// from update_domains.py) live in their own files under conf.d/.
+// It keeps the main config small while domain lists (such as personal-domains.yaml)
+// live in their own files under conf.d/.
 //
 // Two forms:
 //

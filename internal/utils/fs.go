@@ -75,41 +75,6 @@ func ReplaceFile(src, dst string) error {
 	return os.Rename(tmpName, dst)
 }
 
-// CopyDir recursively copies a directory from src to dst.
-func CopyDir(src, dst string) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// Calculate destination path
-		relPath, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		dstPath := filepath.Join(dst, relPath)
-
-		if info.IsDir() {
-			return os.MkdirAll(dstPath, info.Mode())
-		}
-
-		return CopyFile(path, dstPath)
-	})
-}
-
-// RunningAsRoot checks if the program is running with root privileges.
-// If real is true, checks the real user ID (who ran the command).
-// If real is false, checks the effective user ID (current privileges, affected by setuid).
-func RunningAsRoot(real bool) bool {
-	var uid int
-	if real {
-		uid = os.Getuid() // Real user ID - who actually ran the command
-	} else {
-		uid = os.Geteuid() // Effective user ID - current privileges (affected by setuid)
-	}
-	return uid == 0
-}
-
 // JoinFileLines joins lines with "\n" and guarantees a trailing newline.
 // sudo-rs's visudo (Ubuntu's default sudo since 25.10) rejects a sudoers file
 // whose last line has no terminator; classic sudo tolerates it.

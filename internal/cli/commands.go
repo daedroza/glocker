@@ -104,7 +104,7 @@ func GetStatusResponse(cfg *config.Config, svc ServiceState) string {
 	}
 
 	// Get blocked domain count from enforcement state
-	_, blockedCount, _ := enforcement.GetEnforcementState()
+	_, blockedCount := enforcement.GetEnforcementState()
 
 	f.head("domains")
 	if !cfg.Focus.Domains {
@@ -319,7 +319,7 @@ func GetInfoResponse(cfg *config.Config) string {
 	f := newFrame("glocker", " · configuration")
 
 	// Domains: total count blocked during active focus.
-	_, blockedCount, _ := enforcement.GetEnforcementState()
+	_, blockedCount := enforcement.GetEnforcementState()
 	f.head("domains")
 	f.row("blocked", fmt.Sprintf("%d", blockedCount))
 
@@ -391,8 +391,7 @@ func ProcessBlockRequest(cfg *config.Config, hostsStr string) {
 		return
 	}
 
-	// Register in memory only — never written to the config file (which
-	// `make full-install` regenerates from conf/conf.yaml). ForceEnforcement
+	// Register in memory only — never written to the config file. ForceEnforcement
 	// re-merges these onto the reloaded config on every enforcement cycle, so
 	// they last for the life of the daemon but vanish on restart/reinstall.
 	runtimeDomains := make([]config.Domain, 0, len(validDomains))
@@ -402,12 +401,12 @@ func ProcessBlockRequest(cfg *config.Config, hostsStr string) {
 	}
 	enforcement.AddRuntimeDomains(runtimeDomains)
 
-	// Force enforcement to apply changes immediately so /etc/hosts has the new
-	// entries before we kill browsers — they re-resolve against the updated file.
+	// Force enforcement to apply changes immediately so browser policies have the
+	// new entries before we restart browsers.
 	enforcement.ForceEnforcement(cfg)
 
 	// Kill configured programs (typically browsers) only when blocking is live,
-	// so their internal DNS caches drop and the new blocks take effect right away.
+	// so they reload the updated managed policies right away.
 	if cfg.Focus.Domains && state.FocusActiveAt(time.Now()) {
 		monitoring.KillOnBlock(cfg)
 	} else {
@@ -442,8 +441,8 @@ func ProcessBlockAppRequest(cfg *config.Config, programsStr string) {
 	// duplicate entries that the monitor would scan twice.
 	// Append to the in-memory config the running monitor goroutine reads — this
 	// is what makes newly blocked programs take effect. Kept in memory only,
-	// never written to the config file (which `make full-install` regenerates),
-	// so it lasts for the life of the daemon but vanishes on restart/reinstall.
+	// never written to the config file, so it lasts for the life of the daemon
+	// but vanishes on restart/reinstall.
 	var added []string
 	state.ProgramsMu.Lock()
 	existing := make(map[string]bool, len(cfg.Programs.List))

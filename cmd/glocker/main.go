@@ -173,9 +173,9 @@ func main() {
 		// (make init) still see them.
 		if os.Getenv("GLOCKER_INSTALLER") == "" {
 			fmt.Println("\nNext steps:")
-			fmt.Printf("  1. Review %s — blocklists, forbidden programs, sudoers lines.\n", *confFlag)
+			fmt.Printf("  1. Review %s — focus toggles, forbidden programs, sudoers lines.\n", *confFlag)
 			fmt.Printf("  2. Add your own sites to %s.\n", filepath.Join(filepath.Dir(*confFlag), "conf.d", "personal-domains.yaml"))
-			fmt.Println("  3. Run 'make full-install' to fetch the standard blocklists and install glocker.")
+			fmt.Println("  3. Run 'make install' (or 'make') to build and install glocker.")
 			fmt.Println("     (All blockers start disabled by default.)")
 			fmt.Println("  4. Run 'sudo glocker -edit' to enable blockers under Focus, then 'glocker -focus 30m' (or 'permanent').")
 		}
@@ -720,10 +720,10 @@ func main() {
 		go monitoring.MonitorPanicMode(cfg)
 	}
 
-	// Start the web server that serves the /blocked page for hosts-blocked domains
-	// and the browser-extension endpoints (/report, /keywords, /sse). Needed
-	// whenever domain blocking or content monitoring is on.
-	if cfg.Focus.Domains || cfg.Content.Monitoring.Enabled {
+	// Start the loopback HTTP/HTTPS server for browser-extension content
+	// monitoring endpoints (/report, /keywords, /keywords-stream, /blocked).
+	// Domain blocking uses managed browser policies and does not need port 80/443.
+	if cfg.Content.Monitoring.Enabled {
 		go web.StartWebTrackingServer(cfg)
 	}
 
@@ -756,12 +756,12 @@ func main() {
 		go syncer.New(cfg).Run()
 	}
 
-	// Initial enforcement - build hosts file and store state
+	// Initial enforcement - sync browser policies and sudoers state
 	log.Println("Performing initial enforcement...")
 	enforcement.InitialEnforcement(cfg)
 
-	// Main enforcement loop - only check for changes (focus transitions and
-	// hosts tampering). Fixed internal cadence to avoid NewTicker(0).
+	// Main enforcement loop - reconcile focus transitions and retry any failed
+	// applies. Fixed internal cadence to avoid NewTicker(0).
 	const enforceInterval = 60 * time.Second
 	ticker := time.NewTicker(enforceInterval)
 	defer ticker.Stop()

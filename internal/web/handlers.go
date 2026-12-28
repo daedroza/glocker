@@ -348,58 +348,42 @@ func HandleReportRequest(cfg *config.Config, w http.ResponseWriter, r *http.Requ
 	w.Write([]byte("OK"))
 }
 
-// HandleSSERequest manages server-sent events connections for real-time keyword updates.
+// HandleSSERequest serves an SSE stream with the initial keyword snapshot and
+// periodic keepalives so browser-extension service workers stay connected.
 func HandleSSERequest(cfg *config.Config, w http.ResponseWriter, r *http.Request) {
-	// Only accept GET requests
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	// Create a channel for this client
-	clientChan := make(chan string, 10)
+	flusher, canFlush := w.(http.Flusher)
 
-	// Add client to the list
-	state.AddSSEClient(clientChan)
-
-	slog.Debug("SSE client connected", "total_clients", state.GetSSEClientCount())
-
-	// Send initial keywords
 	initialKeywords := effectiveKeywordsPayload(cfg)
 	if keywordsJSON, err := json.Marshal(initialKeywords); err == nil {
 		fmt.Fprintf(w, "data: %s\n\n", keywordsJSON)
-		w.(http.Flusher).Flush()
+		if canFlush {
+			flusher.Flush()
+		}
 	}
 
-	// Handle client disconnect
-	defer func() {
-		state.RemoveSSEClient(clientChan)
-		close(clientChan)
-		slog.Debug("SSE client disconnected", "remaining_clients", state.GetSSEClientCount())
-	}()
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
 
-	// Keep connection alive and send updates
 	for {
 		select {
-		case message := <-clientChan:
-			fmt.Fprintf(w, "data: %s\n\n", message)
-			if flusher, ok := w.(http.Flusher); ok {
-				flusher.Flush()
-			}
 		case <-r.Context().Done():
 			return
-		case <-time.After(20 * time.Second):
+		case <-ticker.C:
 			// Keepalive ping. Under Chrome's 30s service-worker idle limit: each
 			// chunk the Chrome extension reads resets that timer, so this is what
 			// keeps its stream (and worker) alive.
 			fmt.Fprintf(w, ": keepalive\n\n")
-			if flusher, ok := w.(http.Flusher); ok {
+			if canFlush {
 				flusher.Flush()
 			}
 		}

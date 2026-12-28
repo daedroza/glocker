@@ -48,7 +48,7 @@ glocker -uninstall "reason"
 - **`cmd/glocker/main.go`** - CLI entry point
   - Command-line flag definitions (`-status`, `-info`, `-version`, `-connect`,
     `-focus`, `-pause`, `-resume`, `-purge`, `-check`, `-install`, `-uninstall`, `-note`, `-daemon`,
-    `-block`, `-block-app`, `-add-keyword`, `-panic`, `-lock`, `-force`,
+    `-block`, `-block-app`, `-panic`, `-lock`, `-force`,
     `-resync`, `-init`, `-conf`, `-edit`)
   - Flag handlers with socket communication
   - Default behavior: show status or help
@@ -66,7 +66,7 @@ glocker -uninstall "reason"
   - `SetupLogging()` - Configures log output
 - **`persist.go`** - Input validators for names accepted over the socket
   - `ValidateDomainName()` / `ValidateProgramName()` - used by `-block` / `-block-app`
-  - Note: runtime commands (`-block`, `-block-app`, `-add-keyword`) apply **in memory only**; they do NOT write the config file. The installed `/etc/glocker/config.yaml` (plus its editable includes) is the user's config; see "Config versioning and upgrades" for when `-install` replaces it.
+  - Note: runtime commands (`-block`, `-block-app`) apply **in memory only**; they do NOT write the config file. The installed `/etc/glocker/config.yaml` (plus its editable includes) is the user's config; see "Config versioning and upgrades" for when `-install` replaces it.
 - **`include.go`** - Include mechanism: `conf/conf.yaml` pulls in blocklist files from `conf/conf.d/*.yaml`
 - **`glockpeek.go`** - Loads glockpeek's separate server config (`GlockpeekConfig`)
 - **`validator.go`** - `ValidateConfig()` - validates required fields
@@ -84,14 +84,15 @@ glocker -uninstall "reason"
 
 ### Enforcement (`internal/enforcement/`)
 - **`state.go`** - The real enforcement cycle: `InitialEnforcement()` (daemon start),
-  `EnforcementCheck()` (every 60s: focus transitions, hosts-file checksum check
-  that re-applies on tampering, sudoers and optional browser-policy sync) and
+  `EnforcementCheck()` (every 60s and on focus transitions: managed browser
+  policies and sudoers/polkit sync, retrying failed applies) and
   `ForceEnforcement()` (after `-block`/`-lock` etc.). Also holds enforcement-local
   runtime state (in-memory `-block` / `-block-app` additions)
-- **`enforcement.go`** - `RunOnce()` — dead code, not called by the daemon
-- **`hosts.go`** - `UpdateHosts()` rewrites the glocker block in `/etc/hosts`
-- **`sudoers.go`** - `UpdateSudoers()` writes the allowed/blocked line to `/etc/sudoers.d/glocker` (only once a takeover is recorded; see `internal/sudoplan`); `IsSudoAllowed()` checks focus state
-- **`domains.go`** - `GetDomainsToBlock()` returns all configured domains during active focus; `GetBlockingReason()` returns focus-mode blocking reason
+- **`sudoers.go`** - `UpdateSudoers()` manages `/etc/sudoers.d/zz-glocker` (`!ALL`) and `/etc/polkit-1/rules.d/00-glocker.rules` (only once a takeover is recorded; see `internal/sudoplan`); `IsSudoAllowed()` checks focus state
+- **`domains.go`** - `GetDomainsToBlock()` returns all configured domains during active focus
+
+### Browser Policies (`internal/browserpolicy/`)
+- **`policy.go`** - `Sync()` / `Remove()` manage Firefox (`WebsiteFilter.Block`) and Chromium-family (`URLBlocklist` in `glocker-focus.json`) managed policies driven by `focus.domains` and `domains.list`
 
 ### IPC / Socket Communication (`internal/ipc/`)
 - **`server.go`** - Unix socket server for daemon communication
@@ -106,11 +107,9 @@ glocker -uninstall "reason"
     - `block-app` - Add program to forbidden-programs list (killed during active focus)
     - `panic` - Panic mode
     - `lock` - Force sudoers lock
-    - `add-keyword` - Add monitoring keywords
     - `resync` - Rewind the syncer's cursors and backfill (re-push local records to glockpeek, overwriting its copies)
     - `uninstall` - Uninstall glocker
   - `processLockRequest()` - Lock processor
-  - `processAddKeywordRequest()` - Keyword processor
   - `processUninstallRequest()` - Uninstall processor
 - **`server_test.go`** - Socket server tests
 
@@ -199,7 +198,7 @@ glocker -uninstall "reason"
 - **`internal/e2e/`** - E2E encryption primitives (master key, vault wrap/unwrap, record seal)
 - **`internal/envcheck/`** - Capability checks (systemd, visudo, watchdog scheduler)
 - **`internal/precheck/`** - Bypass-route audit behind `glocker -check`
-- **`internal/sudoplan/`** - Per-distro sudo takeover (`plans.go`: Debian, Ubuntu, Fedora, Omarchy, Arch; anything else gets no sudo window). Install removes the user's blanket admin-group membership and moves per-user blanket `sudoers.d` files aside, recording it; uninstall restores it (or, if the user had no sudo of their own and root is locked, leaves a password-sudo `glocker-restored-<user>` drop-in)
+- **`sudoplan/`** - Focus-time sudo blocking via last-match-wins `/etc/sudoers.d/zz-glocker` (`!ALL`) and focus-only `/etc/polkit-1/rules.d/00-glocker.rules`, keeping the user in their admin group (`sudo`/`wheel`). Automatically migrates legacy `gpasswd -d` takeovers (`MigrateLegacy`) and cleans up on uninstall.
 - **`internal/heartbeat/`** - glockdoc's liveness probe (pings the socket, appends `heartbeat.jsonl`)
 - **`internal/lock/`** - glocklock's timed locker: X11, Wayland (`ext-session-lock`) and GNOME backends
 - **`internal/reports/`** - Parsers for the agent's `/var` log files (used by syncer, cli, web)
@@ -247,7 +246,7 @@ glocker -uninstall "reason"
 |------|-------------|--------------|
 | Add new CLI flag | `cmd/glocker/main.go` | Add flag definition + handler |
 | Modify status output | `internal/cli/commands.go` | `GetStatusResponse()` |
-| Change blocking logic | `internal/enforcement/hosts.go` | `UpdateHosts()` |
+| Change blocking logic | `internal/browserpolicy/policy.go` | `Sync()` |
 | Add socket command | `internal/ipc/server.go` | Add case in `HandleConnection()` |
 | Modify installation | `internal/install/install.go` | `InstallGlocker()` |
 | Add web endpoint | `internal/web/handlers.go` | Add handler function |
@@ -266,10 +265,6 @@ glocker -pause 15m
 
 # Add domains to the block list (in memory only, until restart/reinstall)
 sudo glocker -block "example.com,another.com"
-
-# Add keywords to monitoring lists
-sudo glocker -add-keyword "keyword1,keyword2"
-
 ```
 There is no runtime config-reload command. `sudo glocker -edit` restarts the daemon
 after a save; a source checkout applies `conf/conf.yaml` edits with a reinstall
@@ -285,9 +280,9 @@ Install upgrades in place; no uninstall needed.
 
 #### Things to verify
 1. Killing of forbidden programs
-2. Violation trackin
-3. Making sure that blocked domains are in `/etc/hosts` properly
-4. APIs for browser extension integration (confirm with curl)
+2. Violation tracking
+3. Managed browser policies written during active focus and removed when idle/paused
+4. Sudo blocking via `/etc/sudoers.d/zz-glocker` and `/etc/polkit-1/rules.d/00-glocker.rules` during active focus
 
 
 #### Testing Browser Extension
@@ -308,10 +303,10 @@ The extensions live in `extensions/firefox/` and `extensions/chrome/`. After mak
 - Uses Unix socket `/var/glocker/glocker.sock` for runtime commands
 
 **Enforcement Mechanisms** (configured independently via YAML)
-1. **Hosts file blocking** - Modifies `/etc/hosts`
-2. **Forbidden programs** - Kills processes during configured time windows
-3. **Sudoers modification** - Restricts sudo access during blocking periods
-4. **Browser extension** - Content/keyword monitoring via the Firefox and Chrome extensions
+1. **Managed browser policies** - Writes Firefox `WebsiteFilter.Block` and Chromium `URLBlocklist` (`internal/browserpolicy`) during active focus
+2. **Forbidden programs** - Kills processes during active focus
+3. **Sudoers & polkit blocking** - Writes `/etc/sudoers.d/zz-glocker` (`!ALL`) and `/etc/polkit-1/rules.d/00-glocker.rules` during active focus; keeps user in admin group
+4. **Browser extension (optional, manual)** - Content/keyword monitoring via the Firefox and Chrome extensions when `content.monitoring.enabled` is true
 
 **Browser Extensions** (`extensions/firefox/`, `extensions/chrome/` — same behaviour)
 - `background.js` - Monitors URL navigation, fetches keywords from glocker service
@@ -390,20 +385,19 @@ type ForbiddenProgram struct {
    - Forbidden programs when `programs.enabled` (internal/monitoring/forbidden.go)
    - Violation tracking when enabled (internal/monitoring/violations.go)
    - Panic mode monitoring when `panic.enabled` (internal/monitoring/panic.go)
-   - Web tracking HTTP server on ports 80 and 443, only if domains or content
-     monitoring is enabled (internal/web/server.go)
+   - Web tracking HTTP server on ports 80 and 443, only if `content.monitoring.enabled` is true (internal/web/server.go)
    - Usage monitor when `usage_monitor.enabled` (internal/usage/)
    - Syncer to glockpeek when `cfg.Sync.Enabled` (internal/syncer/)
 4. `enforcement.InitialEnforcement()`, then `EnforcementCheck()` every 60s
-   (internal/enforcement/state.go) and on focus state transitions: rewrites
-   hosts/sudoers/browser policies when focus state changes or the hosts checksum
-   no longer matches
+   (internal/enforcement/state.go) and on focus state transitions: syncs
+   browser policies, sudoers (`zz-glocker`), and polkit rules when focus state
+   changes or a previous apply failed
 
 **Socket Commands** (internal/ipc/server.go, `HandleConnection`):
 - Client sends command via Unix socket at `/var/glocker/glocker.sock`
   (`root:glocker` 0660, in a 0750 dir; group members can connect)
 - One command per connection. Format: `"action:payload\n"` (e.g., `"block:example.com\n"`)
-- Commands: `ping`, `status`, `info`, `focus`, `pause`, `resume`, `focus-state`, `block`, `block-app`, `panic`, `lock`, `add-keyword`, `resync`, `uninstall`
+- Commands: `ping`, `status`, `info`, `focus`, `pause`, `resume`, `focus-state`, `block`, `block-app`, `panic`, `lock`, `resync`, `uninstall`
 - `uninstall` and `resync` require the peer's real uid to be 0 (SO_PEERCRED), i.e. sudo
 - `status`/`info` return multi-line output ending with `"END"`; the others reply with
   a single `OK: …` / `ERROR: …` line (`ping` → `pong`)
@@ -415,16 +409,16 @@ type ForbiddenProgram struct {
 - `/var/glocker/glocker.sock` - Unix socket for IPC
 - `/var/log/glocker/reports.log` - Content monitoring logs
 - `/var/log/glocker/unblocks.log` - Legacy unblock request logs (retained for historical glockpeek sync)
-- `/etc/hosts` - Modified with GLOCKER markers
-- `/etc/sudoers.d/glocker` - glocker's sudo-window drop-in (`/etc/sudoers` itself is never edited)
-- `/var/lib/glocker/sudo/takeover.json` (+ `moved/`) - what install took over from the user's sudo, replayed by uninstall
+- `/etc/sudoers.d/zz-glocker` - glocker's focus-time `!ALL` negation drop-in (`/etc/sudoers` itself is never edited)
+- `/etc/polkit-1/rules.d/00-glocker.rules` - glocker's focus-only polkit rule
+- `/var/lib/glocker/sudo/takeover.json` - recorded sudo management state (and any legacy `moved/` files)
 - `/usr/local/bin/glocker` - Installed binary (root:root 0755; not setuid)
 - `/etc/systemd/system/glocker.service` - Systemd service file
 
 **Development files:**
 - `cmd/glocker/main.go` - Entry point (other binaries under `cmd/`: glockpeek, glocklock, glockdoc, configcheck, usageprobe, e2ekit, configtui)
 - `internal/` - Application packages (see File Map above)
-- `conf/conf.yaml` + `conf/conf.d/*.yaml` - Working config (gitignored, from `make init`) plus included blocklists
+- `conf/conf.yaml` + `conf/conf.d/personal-domains.yaml` - Working config (gitignored, from `make init`) plus editable domain includes
 - `extras/glocker.service` - Systemd service template
 - `extensions/firefox/`, `extensions/chrome/` - Browser extensions; `extensions/gnome/` - GNOME Shell extension
 
@@ -434,8 +428,8 @@ type ForbiddenProgram struct {
 **Tamper Resistance**:
 - Root-owned 0755 binary; no setuid
 - Socket `root:glocker` 0660; `uninstall`/`resync` need real root (SO_PEERCRED)
-- /etc/hosts block rewritten every enforcement cycle
-- Sudoers restrictions prevent privilege escalation
+- Browser URL block policies synced on focus transitions (`internal/browserpolicy`)
+- Sudoers restrictions (`/etc/sudoers.d/zz-glocker` + focus-only polkit rule) prevent privilege escalation during active focus
 - Mindful challenge friction (`mindful`, internal/mindful) before pause, hard pause, and uninstall complete
 - No active tamper-detection/self-healing module exists; a heartbeat gap on glockpeek is the tamper signal instead
 
@@ -450,7 +444,7 @@ Endpoints for browser extension communication (internal/web/handlers.go):
 - `POST /report` - Content monitoring reports from extension
 - `GET /keywords` - Returns current URL/content keyword lists
 - `GET /keywords-stream` - Server-sent events: initial keyword snapshot + keepalives
-- `GET /blocked` - Blocked page display (internal/web/blocked.go; served when a hosts-blocked domain is requested)
+- `GET /blocked` - Blocked page display (internal/web/blocked.go)
 
 Server started by internal/web/server.go:StartWebTrackingServer()
 
@@ -602,24 +596,24 @@ Server started by internal/web/server.go:StartWebTrackingServer()
     (`/var/lib/glocker/config.sha256`) — else it asks on /dev/tty (no tty = keep).
 - Anything that changes the installed config is backed up first to
   `/var/lib/glocker/config-backups/<date>-<n>/` (newest 6 kept).
-- Generated blocklists (`update_domains.py` marker) are always replaced; editable
-  includes like `personal-domains.yaml` only travel with the main config.
+- Editable includes like `conf.d/personal-domains.yaml` travel with the main config.
 - The tarball `install.sh`: `-init` asks keep/fresh when a config is installed
   (keep writes nothing), then `-install -replace-config`.
 - `make dev-tarball` builds an unsigned tarball into `dist/dev/` for VM tests.
 
 ## Configuration Notes
 
-`conf/conf.yaml` (gitignored; `make init`) is small; the extensive blocking lists live in `conf/conf.d/*.yaml`
-(~16MB total) and are pulled in via the include mechanism. When making changes:
-- There is no runtime reload; reinstall (`make install` / `make full-install`) to apply, or
+`conf/conf.yaml` (gitignored; `make init`) is small; personal domains live in `conf/conf.d/personal-domains.yaml`
+and are pulled in via `!include`. When making changes:
+- There is no runtime reload; reinstall (`make install`) to apply, or
   `sudo glocker -edit` on an installed config (restarts the daemon on save)
 - Check logs with `journalctl -u glocker.service -f`
 
-Violation tracking can trigger automatic actions (e.g., screen lock):
+Violation tracking can trigger automatic actions (e.g., screen lock) when `focus.violation_tracking` is enabled:
 ```yaml
+focus:
+  violation_tracking: true
 violation_tracking:
-  enabled: true
   max_violations: 5
   time_window_minutes: 60
   command: "sudo -u yourusername DISPLAY=:0 /usr/local/bin/glocklock"
@@ -671,7 +665,7 @@ glocker/
 
 When searching for functionality:
 - CLI flags: `cmd/glocker/main.go`
-- Enforcement logic: `internal/enforcement/` (`hosts.go`, `sudoers.go`, `domains.go`)
+- Enforcement logic: `internal/enforcement/` (`state.go`, `sudoers.go`, `domains.go`) and `internal/browserpolicy/policy.go`
 - Socket commands: `internal/ipc/server.go`
 - Status output: `internal/cli/commands.go`
 

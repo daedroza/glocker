@@ -246,10 +246,10 @@ func KillForbiddenNow(cfg *config.Config, names []string) {
 }
 
 // KillOnBlock terminates the processes listed in cfg.Domains.KillOnBlock. It is meant to
-// run right after a domain is blocked: browsers cache DNS internally, so a newly
-// blocked domain stays reachable until they restart. Unlike forbidden-program
-// kills this is NOT recorded as a violation — closing a
-// browser so it re-reads /etc/hosts is expected behavior, not an infraction.
+// run right after a domain is blocked: browsers need to restart to reload
+// updated managed policies. Unlike forbidden-program kills this is NOT recorded
+// as a violation — closing a browser so it picks up updated policies is
+// expected behavior, not an infraction.
 func KillOnBlock(cfg *config.Config) {
 	if len(cfg.Domains.KillOnBlock) == 0 {
 		return
@@ -266,7 +266,7 @@ func KillOnBlock(cfg *config.Config) {
 	}
 
 	if len(allKilled) > 0 {
-		log.Printf("KILLED ON BLOCK: terminated %d process(es) to flush DNS caches: %s",
+		log.Printf("KILLED ON BLOCK: terminated %d process(es) to reload browser policies: %s",
 			len(allKilled), strings.Join(allKilled, ", "))
 	}
 }

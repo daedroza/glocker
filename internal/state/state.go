@@ -21,14 +21,6 @@ type LifecycleLogEntry struct {
 	Note      string    `json:"note,omitempty"`
 }
 
-// ProcessInfo contains information about a running process.
-type ProcessInfo struct {
-	PID         string
-	Name        string
-	CommandLine string
-	ParentPID   string
-}
-
 // Violation represents a tracked violation event.
 type Violation struct {
 	Timestamp time.Time
@@ -43,14 +35,6 @@ var (
 	panicUntil      time.Time
 	lastSuspendTime time.Time
 	panicMutex      sync.RWMutex
-
-	// Email rate limiting
-	lastEmailTimes = make(map[string]time.Time)
-	emailMutex     sync.RWMutex
-
-	// SSE clients (for browser extension updates)
-	sseClients      []chan string
-	sseClientsMutex sync.RWMutex
 
 	// Violation tracking
 	violations         []Violation
@@ -99,64 +83,6 @@ func SetLastSuspendTime(t time.Time) {
 	lastSuspendTime = t.Round(0)
 }
 
-// Email rate limiting functions
-
-// GetLastEmailTime returns the last time an email was sent for a specific event type.
-func GetLastEmailTime(eventType string) (time.Time, bool) {
-	emailMutex.RLock()
-	defer emailMutex.RUnlock()
-	t, ok := lastEmailTimes[eventType]
-	return t, ok
-}
-
-// SetLastEmailTime sets the last time an email was sent for a specific event type.
-func SetLastEmailTime(eventType string, t time.Time) {
-	emailMutex.Lock()
-	defer emailMutex.Unlock()
-	lastEmailTimes[eventType] = t
-}
-
-// SSE client functions
-
-// AddSSEClient adds a new SSE client channel.
-func AddSSEClient(ch chan string) {
-	sseClientsMutex.Lock()
-	defer sseClientsMutex.Unlock()
-	sseClients = append(sseClients, ch)
-}
-
-// RemoveSSEClient removes an SSE client channel.
-func RemoveSSEClient(ch chan string) {
-	sseClientsMutex.Lock()
-	defer sseClientsMutex.Unlock()
-	for i, client := range sseClients {
-		if client == ch {
-			sseClients = append(sseClients[:i], sseClients[i+1:]...)
-			return
-		}
-	}
-}
-
-// BroadcastSSE sends a message to all connected SSE clients.
-func BroadcastSSE(message string) {
-	sseClientsMutex.RLock()
-	defer sseClientsMutex.RUnlock()
-	for _, client := range sseClients {
-		select {
-		case client <- message:
-		default:
-			// Client not ready to receive, skip
-		}
-	}
-}
-
-// GetSSEClientCount returns the number of connected SSE clients.
-func GetSSEClientCount() int {
-	sseClientsMutex.RLock()
-	defer sseClientsMutex.RUnlock()
-	return len(sseClients)
-}
-
 // Violation tracking functions
 
 // GetViolations returns a copy of the violations list.
@@ -192,13 +118,6 @@ func GetLastViolationReset() time.Time {
 	violationsMutex.RLock()
 	defer violationsMutex.RUnlock()
 	return lastViolationReset
-}
-
-// SetLastViolationReset sets the last violation reset time.
-func SetLastViolationReset(t time.Time) {
-	violationsMutex.Lock()
-	defer violationsMutex.Unlock()
-	lastViolationReset = t
 }
 
 // ── Syncer status (glocker -> glockpeek) ────────────────

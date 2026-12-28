@@ -9,9 +9,9 @@ import (
 	"glocker/internal/state"
 )
 
-// Live enforcement (isSudoersAllowed) and status preview (IsSudoAllowed) must
-// agree across idle, active focus, paused focus, and expiry.
-func TestIsSudoersAllowed_FollowsFocusState(t *testing.T) {
+// IsSudoAllowed must follow focus state across idle, active focus, paused
+// focus, and expiry.
+func TestIsSudoAllowed_FollowsFocusState(t *testing.T) {
 	orig := state.FocusStatePath
 	state.FocusStatePath = filepath.Join(t.TempDir(), "focus.json")
 	t.Cleanup(func() {
@@ -24,9 +24,6 @@ func TestIsSudoersAllowed_FollowsFocusState(t *testing.T) {
 
 	check := func(at time.Time, want bool) {
 		t.Helper()
-		if got := isSudoersAllowed(cfg, at); got != want {
-			t.Errorf("isSudoersAllowed(%s) = %v, want %v", at.Format("15:04"), got, want)
-		}
 		if got := IsSudoAllowed(cfg, at); got != want {
 			t.Errorf("IsSudoAllowed(%s) = %v, want %v", at.Format("15:04"), got, want)
 		}

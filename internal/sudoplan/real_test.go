@@ -2,8 +2,6 @@ package sudoplan
 
 import (
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -35,13 +33,7 @@ func TestRealSystem(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("%s plan: %v", p.Name, a.Describe(s, user))
-	fallback := NeedsFallback(s, a)
-	if fallback {
-		dropIns = append(dropIns, filepath.Base(FallbackFile(s, user)))
-		sort.Strings(dropIns)
-	}
-	t.Logf("fallback on restore: %v", fallback)
-	if err := Takeover(s, p, user, "", a); err != nil {
+	if err := Takeover(s, p, user, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteBlocked(s, user, user+" ALL=(ALL) NOPASSWD: /usr/bin/true"); err != nil {

@@ -134,7 +134,7 @@ func wantFreshConfig() bool {
 
 // seedPersonalDomains copies conf.d/personal-domains.yaml.sample to
 // conf.d/personal-domains.yaml when the latter is absent, so the user has an
-// editable, update_domains.py-safe file for their own blocked sites.
+// editable file for their own blocked sites.
 func seedPersonalDomains(confDir string) {
 	live := filepath.Join(confDir, "conf.d", "personal-domains.yaml")
 	if _, err := os.Stat(live); err == nil {

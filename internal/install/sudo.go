@@ -112,7 +112,7 @@ func TakeOverSudo(cfg *config.Config) string {
 		return reason
 	}
 
-	if err := sudoplan.Takeover(sys, plan, cfg.User, "", actions); err != nil {
+	if err := sudoplan.Takeover(sys, plan, cfg.User, actions); err != nil {
 		reason := fmt.Sprintf("takeover failed: %v", err)
 		log.Printf("⚠️  Sudo blocking setup failed: %v", err)
 		_ = sudoplan.SaveStatusReason(sys, reason)
@@ -144,7 +144,7 @@ func RestoreSudo(cfg *config.Config) {
 		log.Printf("   Restored group membership (%s) applies on next login; removing the drop-in takes effect immediately.", strings.Join(rec.RemovedGroups, ", "))
 	}
 	if term.IsTerminal(int(os.Stdin.Fd())) && !confirm("Restore original sudo access now? [Y/n] ") {
-		log.Println("Kept sudo takeover in place with allowed_sudoers_line.")
+		log.Println("Kept sudo takeover in place (sudo stays unblocked while focus is inactive).")
 		return
 	}
 	if err := sudoplan.Restore(sys); err != nil {

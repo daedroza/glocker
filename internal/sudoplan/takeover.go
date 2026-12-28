@@ -44,7 +44,6 @@ type System struct {
 	SudoersDir     string
 	PolkitRulesDir string
 	GroupFile      string
-	Shadow         string
 	StateDir       string // takeover.json + moved/ (mutable state, so under /var)
 	// Run executes gpasswd and visudo.
 	Run func(name string, args ...string) error
@@ -58,7 +57,6 @@ func Default() System {
 		SudoersDir:     "/etc/sudoers.d",
 		PolkitRulesDir: "/etc/polkit-1/rules.d",
 		GroupFile:      "/etc/group",
-		Shadow:         "/etc/shadow",
 		StateDir:       "/var/lib/glocker/sudo",
 		Run: func(name string, args ...string) error {
 			out, err := exec.Command(name, args...).CombinedOutput()
@@ -95,21 +93,10 @@ func FallbackFile(s System, user string) string {
 	return filepath.Join(s.SudoersDir, "glocker-restored-"+strings.ReplaceAll(user, ".", "_"))
 }
 
-// NeedsFallback reports whether a takeover with these actions would leave user
-// without root after uninstall, so Restore will write FallbackFile.
-func NeedsFallback(s System, a Actions) bool {
-	return len(a.Groups) == 0 && len(a.Files) == 0 && precheck.RootLocked(s.Shadow)
-}
-
 // Actions is what a takeover would do on this system right now.
 type Actions struct {
-	Groups     []string // remove the user from these
-	Files      []string // move these sudoers.d files aside
-	LegacyLine bool     // strip glocker's old managed line from /etc/sudoers
+	LegacyLine bool // strip glocker's old managed line from /etc/sudoers
 }
-
-// Empty reports whether there's nothing to take over.
-func (a Actions) Empty() bool { return len(a.Groups) == 0 && len(a.Files) == 0 && !a.LegacyLine }
 
 // Describe lists the actions as shell-ish lines for the install prompt.
 func (a Actions) Describe(s System, user string) []string {
@@ -254,9 +241,9 @@ func MigrateLegacy(s System) ([]string, error) {
 
 // Takeover records glocker's management of user's sudo via zz-glocker without
 // editing /etc/group or moving existing sudoers.d files. If a legacy takeover
-// is present, MigrateLegacy restores it first. When line is non-empty, callers
-// apply the blocked/allowed drop-in state via WriteBlocked/ClearBlocked.
-func Takeover(s System, p Plan, user, _ string, a Actions) error {
+// is present, MigrateLegacy restores it first. Callers apply the blocked or
+// allowed drop-in state via WriteBlocked/ClearBlocked.
+func Takeover(s System, p Plan, user string, a Actions) error {
 	if _, err := MigrateLegacy(s); err != nil {
 		return err
 	}
@@ -367,13 +354,6 @@ func Restore(s System) error {
 func Active(s System) bool {
 	_, err := os.Stat(s.recordPath())
 	return err == nil
-}
-
-// WriteLine puts line in glocker's drop-in, validated by visudo first.
-func WriteLine(s System, line string) error {
-	return writeValidated(s, s.dropIn(),
-		"# The glocker sudo window. Rewritten on schedule; removed by glocker -uninstall.\n"+
-			line+" "+config.SudoersMarker+"\n")
 }
 
 // SyncPolkitAdmin writes or removes glocker's focus-only polkit rule
