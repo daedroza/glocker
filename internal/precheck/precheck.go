@@ -12,7 +12,6 @@
 package precheck
 
 import (
-	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -310,10 +309,9 @@ func checkSSHRoot(mainCfg, dir string) Finding {
 	return f
 }
 
-// checkSudoers surfaces sudo grants other than glocker's own managed line —
-// especially NOPASSWD, which sidesteps the whole sudo-window mechanism. That
-// includes the managed user's own lines under sudoers.d (e.g. the one cloud
-// images ship), which glocker never rewrites.
+// checkSudoers surfaces blanket sudo grants that glocker's last-match-wins
+// /etc/sudoers.d/zz-glocker drop-in does not override: grants for other users,
+// and drop-ins sorting after zz-glocker.
 func checkSudoers(mainPath, dir, managedUser string) Finding {
 	f := Finding{ID: "sudoers-extra", Title: "Other blanket sudo grants"}
 	files := []string{mainPath}
@@ -327,6 +325,8 @@ func checkSudoers(mainPath, dir, managedUser string) Finding {
 	var grants []string
 	nopasswd := false
 	for _, path := range files {
+		base := filepath.Base(path)
+		inDropIn := path != mainPath
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
@@ -343,10 +343,10 @@ func checkSudoers(mainPath, dir, managedUser string) Finding {
 				continue // root is inherently root — not an escalation route
 			}
 			if strings.HasPrefix(t, "%") {
-				continue // group grants are covered by the per-user + group-member checks
+				continue // group grants are covered by the ordering check
 			}
-			if managedUser != "" && path == mainPath && strings.HasPrefix(t, managedUser+" ") {
-				continue // glocker manages this user's line in the main sudoers file
+			if managedUser != "" && strings.HasPrefix(t, managedUser+" ") && (!inDropIn || base < "zz-glocker") {
+				continue // overridden by /etc/sudoers.d/zz-glocker during active focus
 			}
 			if !GrantIsBlanket(t) {
 				continue // command-scoped grants can't open a root shell or remove glocker
@@ -357,10 +357,10 @@ func checkSudoers(mainPath, dir, managedUser string) Finding {
 			grants = append(grants, t)
 		}
 	}
-	f.Enables = "run commands as root without glocker's window restriction"
+	f.Enables = "run commands as root without glocker's focus restriction"
 	if len(grants) == 0 {
 		f.Status = StatusClosed
-		f.Detail = "no other user has a blanket sudo grant outside glocker's line"
+		f.Detail = "no unoverridden blanket sudo grants outside zz-glocker"
 		return f
 	}
 	f.Status = StatusOpen
@@ -371,22 +371,22 @@ func checkSudoers(mainPath, dir, managedUser string) Finding {
 		grants = append(grants[:6], "… and more")
 	}
 	f.Detail = "grants found:\n           " + strings.Join(grants, "\n           ")
-	f.ManualFix = "review /etc/sudoers and /etc/sudoers.d; remove grants you don't want"
+	f.ManualFix = "review /etc/sudoers and /etc/sudoers.d; remove grants you don't want or ensure they sort before zz-glocker"
 	return f
 }
 
-// checkManagedUserSudoGroup is the specific, actionable version of the generic
-// sudo-grant list: it reports whether THE MANAGED USER is a member of a group that
-// has a blanket sudo grant (`%group … = … ALL`) — which lets them sudo past the
-// window regardless of glocker's line — and gives the one command to fix it.
+// checkManagedUserSudoGroup checks whether anything in /etc/sudoers (after
+// @includedir /etc/sudoers.d) or /etc/sudoers.d/ (sorting after zz-glocker)
+// would override glocker's last-match-wins !ALL negation drop-in. Being in
+// sudo/wheel is expected and keeps desktop polkit working outside focus.
 func checkManagedUserSudoGroup(sudoersMain, sudoersDir, managedUser string) Finding {
-	f := Finding{ID: "user-sudo-group", Title: "Your account can sudo past the window"}
+	f := Finding{ID: "user-sudo-group", Title: "Sudoers ordering for zz-glocker"}
 	if managedUser == "" {
 		f.Status = StatusUnknown
 		f.Detail = "no managed user configured (set the top-level `user`)"
 		return f
 	}
-	f.Enables = "you can sudo to root at any time, ignoring glocker's sudo window"
+	f.Enables = "you can sudo to root during active focus, overriding /etc/sudoers.d/zz-glocker"
 
 	groups, err := resolveUserGroups(managedUser)
 	if err != nil {
@@ -394,27 +394,56 @@ func checkManagedUserSudoGroup(sudoersMain, sudoersDir, managedUser string) Find
 		f.Detail = "couldn't resolve " + managedUser + "'s groups: " + err.Error()
 		return f
 	}
-	blanket := BlanketSudoGroups(sudoersMain, sudoersDir)
-	var hits []string
+	groupSet := make(map[string]bool, len(groups))
 	for _, g := range groups {
-		if blanket[g] {
-			hits = append(hits, g)
+		groupSet[g] = true
+	}
+
+	var overrides []string
+	if data, err := os.ReadFile(sudoersMain); err == nil {
+		afterInclude := false
+		for _, line := range strings.Split(string(data), "\n") {
+			t := strings.TrimSpace(line)
+			if t == "" || strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "#includedir") {
+				continue
+			}
+			if strings.Contains(t, "GLOCKER-MANAGED") {
+				continue
+			}
+			if (strings.HasPrefix(t, "@includedir") || strings.HasPrefix(t, "#includedir")) && strings.Contains(t, "/etc/sudoers.d") {
+				afterInclude = true
+				continue
+			}
+			if !afterInclude || !GrantIsBlanket(t) {
+				continue
+			}
+			fields := strings.Fields(t)
+			if len(fields) == 0 {
+				continue
+			}
+			if fields[0] == managedUser || (strings.HasPrefix(fields[0], "%") && groupSet[fields[0][1:]]) {
+				overrides = append(overrides, sudoersMain+": "+t)
+			}
 		}
 	}
-	if len(hits) == 0 {
+	if entries, err := os.ReadDir(sudoersDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || strings.Contains(name, ".") || strings.HasSuffix(name, "~") || name <= "zz-glocker" {
+				continue
+			}
+			overrides = append(overrides, filepath.Join(sudoersDir, name)+" (sorts after zz-glocker)")
+		}
+	}
+	if len(overrides) == 0 {
 		f.Status = StatusClosed
-		f.Detail = managedUser + " is not in any group with a blanket sudo grant"
+		f.Detail = "no sudoers entry or drop-in overrides /etc/sudoers.d/zz-glocker"
 		return f
 	}
-	sort.Strings(hits)
+	sort.Strings(overrides)
 	f.Status = StatusOpen
-	f.Detail = fmt.Sprintf("%s is in %s, which grant%s blanket sudo (e.g. %%%s ALL=(ALL) ALL)",
-		managedUser, strings.Join(hits, ", "), plural(hits), hits[0])
-	fixes := make([]string, len(hits))
-	for i, g := range hits {
-		fixes[i] = "sudo gpasswd -d " + managedUser + " " + g
-	}
-	f.ManualFix = strings.Join(fixes, "  ;  ") + "   (then glocker's window is your only sudo path)"
+	f.Detail = "entries overriding zz-glocker:\n           " + strings.Join(overrides, "\n           ")
+	f.ManualFix = "move grants before @includedir /etc/sudoers.d or rename drop-ins to sort before zz-glocker"
 	return f
 }
 

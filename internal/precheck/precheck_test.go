@@ -143,12 +143,18 @@ func TestCheckSudoers(t *testing.T) {
 		t.Fatalf("title should flag NOPASSWD: %q", f.Title)
 	}
 
-	// The managed user's own grant under sudoers.d bypasses the window too —
-	// glocker only rewrites the main file.
+	// The managed user's grant under sudoers.d sorting BEFORE zz-glocker is
+	// overridden by zz-glocker during focus, so it is NOT flagged.
 	writeFile(t, filepath.Join(sudoersD, "extra"), "alice ALL=(ALL) NOPASSWD: ALL\n")
-	if f := checkSudoers(main, sudoersD, "alice"); f.Status != StatusOpen || !strings.Contains(f.Detail, "alice ALL=(ALL) NOPASSWD: ALL") {
-		t.Fatalf("sudoers.d user grant: status %q detail %q, want OPEN naming it", f.Status, f.Detail)
+	if f := checkSudoers(main, sudoersD, "alice"); f.Status != StatusClosed {
+		t.Fatalf("sudoers.d user grant before zz-glocker: status %q detail %q, want CLOSED", f.Status, f.Detail)
 	}
+	// A drop-in sorting AFTER zz-glocker DOES override it and must be flagged.
+	writeFile(t, filepath.Join(sudoersD, "zzz-extra"), "alice ALL=(ALL) NOPASSWD: ALL\n")
+	if f := checkSudoers(main, sudoersD, "alice"); f.Status != StatusOpen || !strings.Contains(f.Detail, "alice ALL=(ALL) NOPASSWD: ALL") {
+		t.Fatalf("sudoers.d user grant after zz-glocker: status %q detail %q, want OPEN naming it", f.Status, f.Detail)
+	}
+	_ = os.Remove(filepath.Join(sudoersD, "zzz-extra"))
 
 	// Clean system: only root, the managed line, and a command-scoped grant.
 	writeFile(t, main, "root ALL=(ALL) ALL\nalice ALL=(ALL) ALL # GLOCKER-MANAGED\n")
@@ -160,32 +166,33 @@ func TestCheckSudoers(t *testing.T) {
 func TestCheckManagedUserSudoGroup(t *testing.T) {
 	dir := t.TempDir()
 	sudoers := filepath.Join(dir, "sudoers")
-	// %sudo grants blanket root; %scoped only a specific command.
-	writeFile(t, sudoers, "%sudo ALL=(ALL:ALL) ALL\n%scoped ALL=(root) NOPASSWD: /usr/bin/foo\n")
+	sudoersD := filepath.Join(dir, "sudoers.d")
+	if err := os.MkdirAll(sudoersD, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-	// Stub the OS group resolution (the real one hits /etc/passwd + NSS).
 	orig := resolveUserGroups
 	defer func() { resolveUserGroups = orig }()
-	userGroups := map[string][]string{}
+	userGroups := map[string][]string{"alice": {"alice", "sudo"}}
 	resolveUserGroups = func(u string) ([]string, error) { return userGroups[u], nil }
 
-	// alice is in sudo (blanket) → OPEN, with a gpasswd fix naming her + the group.
-	userGroups["alice"] = []string{"alice", "sudo", "scoped"} // primary + secondary
-	f := checkManagedUserSudoGroup(sudoers, filepath.Join(dir, "none"), "alice")
-	if f.Status != StatusOpen {
-		t.Fatalf("status = %q, want OPEN", f.Status)
-	}
-	if !strings.Contains(f.Detail, "alice is in sudo") {
-		t.Errorf("detail should name the user + group: %q", f.Detail)
-	}
-	if !strings.Contains(f.ManualFix, "gpasswd -d alice sudo") {
-		t.Errorf("fix should be the gpasswd command: %q", f.ManualFix)
+	// %sudo BEFORE @includedir is overridden by zz-glocker → CLOSED.
+	writeFile(t, sudoers, "%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n")
+	if got := checkManagedUserSudoGroup(sudoers, sudoersD, "alice").Status; got != StatusClosed {
+		t.Fatalf("before @includedir: status = %q, want CLOSED", got)
 	}
 
-	// bob is only in the command-scoped group → not a blanket bypass → CLOSED.
-	userGroups["bob"] = []string{"bob", "scoped"}
-	if got := checkManagedUserSudoGroup(sudoers, filepath.Join(dir, "none"), "bob").Status; got != StatusClosed {
-		t.Errorf("bob (command-scoped only): status = %q, want CLOSED", got)
+	// %sudo AFTER @includedir overrides zz-glocker → OPEN.
+	writeFile(t, sudoers, "@includedir /etc/sudoers.d\n%sudo ALL=(ALL:ALL) ALL\n")
+	if f := checkManagedUserSudoGroup(sudoers, sudoersD, "alice"); f.Status != StatusOpen || !strings.Contains(f.Detail, "%sudo") {
+		t.Fatalf("after @includedir: status=%q detail=%q, want OPEN naming %%sudo", f.Status, f.Detail)
+	}
+
+	// A drop-in sorting after zz-glocker overrides it → OPEN.
+	writeFile(t, sudoers, "%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n")
+	writeFile(t, filepath.Join(sudoersD, "zzz-override"), "alice ALL=(ALL) ALL\n")
+	if f := checkManagedUserSudoGroup(sudoers, sudoersD, "alice"); f.Status != StatusOpen || !strings.Contains(f.Detail, "zzz-override") {
+		t.Fatalf("after zz-glocker drop-in: status=%q detail=%q, want OPEN naming zzz-override", f.Status, f.Detail)
 	}
 }
 

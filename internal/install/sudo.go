@@ -23,10 +23,11 @@ func takeOverSudo(cfg *config.Config) {
 	TakeOverSudo(cfg)
 }
 
-// TakeOverSudo makes glocker's sudoers.d drop-in the managed user's only sudo
-// path (see sudoplan) so focus.sudoers can block sudo during active focus.
-// Idle or paused focus keeps allowed_sudoers_line written in steady state.
-// Returns the distinct status reason if takeover was skipped or failed.
+// TakeOverSudo sets up glocker's last-match-wins /etc/sudoers.d/zz-glocker
+// negation drop-in and focus-only polkit rule so focus.sudoers can restrict
+// sudo during active focus without removing the user from sudo/wheel.
+// Existing legacy gpasswd -d takeovers are migrated automatically.
+// Returns the distinct status reason if setup was skipped or failed.
 func TakeOverSudo(cfg *config.Config) string {
 	sys := sudoplan.Default()
 	if !cfg.Focus.Sudoers {
@@ -39,17 +40,21 @@ func TakeOverSudo(cfg *config.Config) string {
 		_ = sudoplan.SaveStatusReason(sys, reason)
 		return reason
 	}
-	plan, id, ok := sudoplan.Detect(sys)
+	plan, _, ok := sudoplan.Detect(sys)
 	if !ok {
-		names := make([]string, len(sudoplan.Plans))
-		for i, p := range sudoplan.Plans {
-			names[i] = p.Name
+		plan = sudoplan.Plan{Name: "generic"}
+	}
+	if sudoplan.Active(sys) {
+		restored, err := sudoplan.MigrateLegacy(sys)
+		if err != nil {
+			reason := fmt.Sprintf("legacy sudo migration failed: %v", err)
+			log.Printf("⚠️  Couldn't migrate legacy sudo takeover: %v", err)
+			_ = sudoplan.SaveStatusReason(sys, reason)
+			return reason
 		}
-		reason := fmt.Sprintf("unsupported distro %q (supported: %s)", id, strings.Join(names, ", "))
-		log.Printf("⚠️  Sudo blocking isn't supported on %q (supported: %s). Sudo is left as it is.", id, strings.Join(names, ", "))
-		_ = sudoplan.SaveStatusReason(sys, reason)
-		releaseLegacyLine(cfg)
-		return reason
+		if len(restored) > 0 {
+			log.Printf("✓ Restored %s to %s (log out and back in once so your session picks up the restored group).", cfg.User, strings.Join(restored, ", "))
+		}
 	}
 	actions, err := sudoplan.Survey(sys, plan, cfg.User)
 	if err != nil {
@@ -61,36 +66,40 @@ func TakeOverSudo(cfg *config.Config) string {
 	}
 
 	allowed := !state.FocusActiveAt(time.Now())
-	line := cfg.Sudoers.AllowedSudoersLine
-	if !allowed {
-		line = cfg.Sudoers.BlockedSudoersLine
+	applyState := func() error {
+		if allowed {
+			if err := sudoplan.ClearBlocked(sys); err != nil {
+				return err
+			}
+		} else {
+			if err := sudoplan.WriteBlocked(sys, cfg.User, cfg.Sudoers.BlockedSudoersLine); err != nil {
+				return err
+			}
+		}
+		if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed); err != nil {
+			log.Printf("⚠️  Couldn't sync polkit rule: %v", err)
+		}
+		return nil
 	}
 
-	if actions.Empty() && sudoplan.Active(sys) {
+	if !actions.LegacyLine && sudoplan.Active(sys) {
 		rec, rerr := sudoplan.LoadRecord(sys)
 		if rerr == nil && rec.User == cfg.User {
-			if err := sudoplan.WriteLine(sys, line); err != nil {
+			if err := applyState(); err != nil {
 				log.Printf("⚠️  Couldn't refresh sudoers drop-in: %v", err)
 				return err.Error()
 			}
-			if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed); err != nil {
-				log.Printf("⚠️  Couldn't sync polkit admin rule: %v", err)
-			}
 			_ = sudoplan.SaveStatusReason(sys, "")
-			log.Println("✓ Sudo takeover already in place")
+			log.Println("✓ Sudo blocking (zz-glocker) already in place")
 			return ""
 		}
 	}
 
-	log.Printf("Taking over %s's sudo access so focus can restrict sudo (%s):", cfg.User, plan.Name)
+	log.Printf("Enabling sudo blocking for %s (%s):", cfg.User, plan.Name)
 	for _, l := range actions.Describe(sys, cfg.User) {
 		log.Printf("   %s", l)
 	}
-	log.Println("   glocker -uninstall (or disabling focus.sudoers in -edit) puts these back.")
-	if !sudoplan.Active(sys) && sudoplan.NeedsFallback(sys, actions) {
-		log.Printf("   %s has no sudo of their own and root is locked, so restore will leave %s (password sudo) instead.",
-			cfg.User, sudoplan.FallbackFile(sys, cfg.User))
-	}
+	log.Println("   Your user stays in its admin group; native sudo and desktop polkit work untouched outside active focus.")
 	if term.IsTerminal(int(os.Stdin.Fd())) && !confirm("Proceed? [Y/n] ") {
 		reason := "takeover declined"
 		if sudoplan.Active(sys) {
@@ -103,21 +112,17 @@ func TakeOverSudo(cfg *config.Config) string {
 		return reason
 	}
 
-	if err := sudoplan.Takeover(sys, plan, cfg.User, line, actions); err != nil {
+	if err := sudoplan.Takeover(sys, plan, cfg.User, "", actions); err != nil {
 		reason := fmt.Sprintf("takeover failed: %v", err)
-		log.Printf("⚠️  Sudo takeover failed and was rolled back: %v", err)
+		log.Printf("⚠️  Sudo blocking setup failed: %v", err)
 		_ = sudoplan.SaveStatusReason(sys, reason)
 		return reason
 	}
-	if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed); err != nil {
-		log.Printf("⚠️  Couldn't sync polkit admin rule: %v", err)
+	if err := applyState(); err != nil {
+		log.Printf("⚠️  Couldn't apply initial sudo state: %v", err)
 	}
 	_ = sudoplan.SaveStatusReason(sys, "")
-	if len(actions.Groups) > 0 {
-		log.Println("✓ Sudo takeover active. Group removal applies from your next login; already-open shells keep their current groups until then.")
-	} else {
-		log.Println("✓ Sudo takeover active.")
-	}
+	log.Println("✓ Sudo blocking active (takes effect immediately; no logout required).")
 	return ""
 }
 
@@ -134,7 +139,7 @@ func RestoreSudo(cfg *config.Config) {
 		log.Printf("⚠️  Couldn't read sudo takeover record: %v", err)
 		return
 	}
-	log.Printf("focus.sudoers is now off, but glocker still manages %s's sudo via /etc/sudoers.d/glocker.", rec.User)
+	log.Printf("focus.sudoers is now off, but glocker still manages %s's sudo via /etc/sudoers.d/%s.", rec.User, sudoplan.DropInName)
 	if len(rec.RemovedGroups) > 0 {
 		log.Printf("   Restored group membership (%s) applies on next login; removing the drop-in takes effect immediately.", strings.Join(rec.RemovedGroups, ", "))
 	}

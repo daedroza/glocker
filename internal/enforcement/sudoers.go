@@ -8,9 +8,9 @@ import (
 	"glocker/internal/sudoplan"
 )
 
-// UpdateSudoers puts the allowed or blocked line in glocker's /etc/sudoers.d
-// drop-in. It only acts once a sudo takeover is recorded — otherwise it returns
-// sudoplan.ErrNotTakenOver. /etc/sudoers itself is never edited.
+// UpdateSudoers manages glocker's /etc/sudoers.d/zz-glocker negation drop-in
+// and focus-only polkit rule. It only acts once a sudo takeover is recorded —
+// otherwise it returns sudoplan.ErrNotTakenOver.
 func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bool) error {
 	if !cfg.Focus.Sudoers && !forceBlock {
 		return nil
@@ -21,17 +21,19 @@ func UpdateSudoers(cfg *config.Config, now time.Time, dryRun bool, forceBlock bo
 	}
 
 	allowed := !forceBlock && IsSudoAllowed(cfg, now)
-	line := cfg.Sudoers.AllowedSudoersLine
-	if !allowed {
-		line = cfg.Sudoers.BlockedSudoersLine
-	}
 	if dryRun {
 		return nil
 	}
-	if err := sudoplan.WriteLine(sys, line); err != nil {
+	if allowed {
+		if err := sudoplan.ClearBlocked(sys); err != nil {
+			return err
+		}
+		return sudoplan.SyncPolkitAdmin(sys, cfg.User, true)
+	}
+	if err := sudoplan.WriteBlocked(sys, cfg.User, cfg.Sudoers.BlockedSudoersLine); err != nil {
 		return err
 	}
-	return sudoplan.SyncPolkitAdmin(sys, cfg.User, allowed)
+	return sudoplan.SyncPolkitAdmin(sys, cfg.User, false)
 }
 
 // IsSudoAllowed reports whether sudo access is allowed at now. Sudo is blocked

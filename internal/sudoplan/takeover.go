@@ -16,13 +16,21 @@ import (
 	"glocker/internal/utils"
 )
 
-// DropInName is glocker's file under sudoers.d. No '.' in it: sudo skips such
-// names, which is also why the temp file used while writing it is ignored.
-const DropInName = "glocker"
+// DropInName is glocker's file under sudoers.d. Prefixed with "zz-" so it loads
+// last under @includedir /etc/sudoers.d (last-match-wins), overriding %sudo,
+// %wheel, and earlier per-user drop-ins without editing /etc/group.
+const DropInName = "zz-glocker"
 
-// PolkitRuleName is glocker's polkit rules drop-in, ordered before distro
-// defaults (e.g. 49-ubuntu-admin.rules, 50-default.rules).
-const PolkitRuleName = "40-glocker.rules"
+// PolkitRuleName is glocker's focus-only polkit rules drop-in, ordered before
+// distro rules (e.g. 49-ubuntu-admin.rules, 50-default.rules).
+const PolkitRuleName = "00-glocker.rules"
+
+// Legacy drop-in names from the pre-zz-glocker gpasswd -d model, cleaned up
+// during MigrateLegacy, ClearBlocked, SyncPolkitAdmin, and Restore.
+const (
+	legacyDropInName     = "glocker"
+	legacyPolkitRuleName = "40-glocker.rules"
+)
 
 // ErrNotTakenOver means no takeover is recorded, so glocker isn't the user's
 // sudo path and writing the drop-in would restrict nothing.
@@ -62,10 +70,12 @@ func Default() System {
 	}
 }
 
-func (s System) dropIn() string     { return filepath.Join(s.SudoersDir, DropInName) }
-func (s System) polkitRule() string { return filepath.Join(s.PolkitRulesDir, PolkitRuleName) }
-func (s System) recordPath() string { return filepath.Join(s.StateDir, "takeover.json") }
-func (s System) movedDir() string   { return filepath.Join(s.StateDir, "moved") }
+func (s System) dropIn() string           { return filepath.Join(s.SudoersDir, DropInName) }
+func (s System) legacyDropIn() string     { return filepath.Join(s.SudoersDir, legacyDropInName) }
+func (s System) polkitRule() string       { return filepath.Join(s.PolkitRulesDir, PolkitRuleName) }
+func (s System) legacyPolkitRule() string { return filepath.Join(s.PolkitRulesDir, legacyPolkitRuleName) }
+func (s System) recordPath() string       { return filepath.Join(s.StateDir, "takeover.json") }
+func (s System) movedDir() string         { return filepath.Join(s.StateDir, "moved") }
 
 // Record is what a takeover changed, so Restore can undo exactly that.
 type Record struct {
@@ -104,23 +114,19 @@ func (a Actions) Empty() bool { return len(a.Groups) == 0 && len(a.Files) == 0 &
 // Describe lists the actions as shell-ish lines for the install prompt.
 func (a Actions) Describe(s System, user string) []string {
 	var out []string
-	for _, g := range a.Groups {
-		out = append(out, fmt.Sprintf("gpasswd -d %s %s", user, g))
-	}
-	for _, f := range a.Files {
-		out = append(out, fmt.Sprintf("mv %s %s/", filepath.Join(s.SudoersDir, f), s.movedDir()))
-	}
 	if a.LegacyLine {
 		out = append(out, "remove the old "+config.SudoersMarker+" line from "+s.Sudoers)
 	}
-	return append(out, "write "+s.dropIn()+" (the sudo window)")
+	return append(out, "manage "+s.dropIn()+" (blocks sudo for "+user+" during active focus via !ALL)")
 }
 
 var includedirRE = regexp.MustCompile(`(?m)^\s*[@#]includedir\s+/etc/sudoers\.d\s*$`)
 
-// Survey works out what a takeover needs to do for user under plan, or why it
-// can't be done.
-func Survey(s System, p Plan, user string) (Actions, error) {
+// Survey checks that /etc/sudoers includes /etc/sudoers.d and that no grant
+// after @includedir (or drop-in sorting after zz-glocker) would override
+// glocker's last-match-wins !ALL negation drop-in. It never modifies /etc/group
+// or moves existing sudoers.d files.
+func Survey(s System, _ Plan, user string) (Actions, error) {
 	var a Actions
 	main, err := os.ReadFile(s.Sudoers)
 	if err != nil {
@@ -129,142 +135,172 @@ func Survey(s System, p Plan, user string) (Actions, error) {
 	if !includedirRE.Match(main) {
 		return a, fmt.Errorf("%s doesn't include /etc/sudoers.d; add `@includedir /etc/sudoers.d` with visudo", s.Sudoers)
 	}
+	groups := userGroups(s.GroupFile, user)
+	afterInclude := false
 	for _, line := range strings.Split(string(main), "\n") {
 		if strings.Contains(line, config.SudoersMarker) {
 			a.LegacyLine = true
-		} else if userBlanket(line, user) {
-			return a, fmt.Errorf("%s grants %s sudo directly (%q); glocker doesn't edit that file — remove the line with visudo", s.Sudoers, user, strings.TrimSpace(line))
-		}
-	}
-
-	blanket := precheck.BlanketSudoGroups(s.Sudoers, s.SudoersDir)
-	for _, g := range userGroups(s.GroupFile, user) {
-		if !blanket[g] {
 			continue
 		}
-		if !slices.Contains(p.AdminGroups, g) {
-			return a, fmt.Errorf("group %q gives %s blanket sudo, which the %s plan doesn't expect; remove %s from it (gpasswd -d %s %s)", g, user, p.Name, user, user, g)
+		if includedirRE.MatchString(line) {
+			afterInclude = true
+			continue
 		}
-		a.Groups = append(a.Groups, g)
+		if !afterInclude {
+			continue
+		}
+		if userBlanket(line, user) {
+			return a, fmt.Errorf("%s grants %s sudo after @includedir /etc/sudoers.d (%q), which would override %s — move or remove it with visudo",
+				s.Sudoers, user, strings.TrimSpace(line), DropInName)
+		}
+		for _, g := range groups {
+			if groupBlanket(line, g) {
+				return a, fmt.Errorf("%s grants %%%s sudo after @includedir /etc/sudoers.d (%q), which would override %s — move or remove it with visudo",
+					s.Sudoers, g, strings.TrimSpace(line), DropInName)
+			}
+		}
 	}
 
 	for _, name := range activeDropIns(s.SudoersDir) {
-		data, err := os.ReadFile(filepath.Join(s.SudoersDir, name))
-		if err != nil {
+		if name == DropInName || name == legacyDropInName {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if userBlanket(line, user) {
-				a.Files = append(a.Files, name)
-				break
-			}
+		if name > DropInName {
+			return a, fmt.Errorf("%s sorts after %s and would override it — rename it to sort before %s",
+				filepath.Join(s.SudoersDir, name), DropInName, DropInName)
 		}
 	}
 	return a, nil
 }
 
-// Takeover makes glocker's drop-in the user's only sudo path: it writes the
-// drop-in first (so sudo never goes away mid-way), then applies a, recording
-// each step. If any other path survives, everything is rolled back.
-func Takeover(s System, p Plan, user, line string, a Actions) error {
-	prevDropIn, prevErr := os.ReadFile(s.dropIn())
-	hadDropIn := prevErr == nil
-	if err := WriteLine(s, line); err != nil {
-		return err
+func groupBlanket(line, group string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "#") {
+		return false
 	}
+	fields := strings.Fields(t)
+	if len(fields) < 2 || fields[0] != "%"+group {
+		return false
+	}
+	return precheck.GrantIsBlanket(t)
+}
+
+// MigrateLegacy restores any RemovedGroups/MovedFiles from an older gpasswd -d
+// takeover and removes legacy glocker / 40-glocker.rules files while keeping
+// the takeover record active under the zz-glocker model.
+func MigrateLegacy(s System) ([]string, error) {
 	rec, err := loadRecord(s)
-	hadRecord := true
 	if errors.Is(err, os.ErrNotExist) {
-		hadRecord = false
-		rec = Record{User: user, Plan: p.Name, Fallback: NeedsFallback(s, a)}
+		_ = os.Remove(s.legacyDropIn())
+		if s.PolkitRulesDir != "" {
+			_ = os.Remove(s.legacyPolkitRule())
+		}
+		return nil, nil
 	} else if err != nil {
-		return err
+		return nil, err
 	}
-	origRec := rec
-	if err := saveRecord(s, rec); err != nil {
-		return err
+	if len(rec.RemovedGroups) == 0 && len(rec.MovedFiles) == 0 {
+		_ = os.Remove(s.legacyDropIn())
+		if s.PolkitRulesDir != "" {
+			_ = os.Remove(s.legacyPolkitRule())
+		}
+		return nil, nil
 	}
 
-	var addedGroups, movedFiles []string
-	fail := func(err error) error {
-		if !hadRecord {
-			if rerr := Restore(s); rerr != nil {
-				return fmt.Errorf("%w (rollback also failed: %v)", err, rerr)
+	var errs []error
+	for _, f := range rec.MovedFiles {
+		dst := filepath.Join(s.SudoersDir, f)
+		if _, statErr := os.Stat(dst); statErr == nil {
+			continue
+		}
+		if merr := moveFile(filepath.Join(s.movedDir(), f), dst); merr != nil {
+			errs = append(errs, merr)
+		}
+	}
+	var restored []string
+	groupFailed := false
+	for _, g := range rec.RemovedGroups {
+		if gerr := s.Run("gpasswd", "-a", rec.User, g); gerr != nil {
+			groupFailed = true
+			errs = append(errs, gerr)
+			continue
+		}
+		restored = append(restored, g)
+	}
+	// Do not remove the legacy drop-in if restoring admin group membership
+	// failed, so the user never loses sudo on a partial migration.
+	if !groupFailed {
+		if rerr := os.Remove(s.legacyDropIn()); rerr != nil && !os.IsNotExist(rerr) {
+			errs = append(errs, rerr)
+		}
+		if s.PolkitRulesDir != "" {
+			if rerr := os.Remove(s.legacyPolkitRule()); rerr != nil && !os.IsNotExist(rerr) {
+				errs = append(errs, rerr)
 			}
-			return err
 		}
-		// Re-run on an existing takeover: undo only what this call changed
-		// instead of tearing down the previously active takeover.
-		var rerrs []error
-		for _, f := range movedFiles {
-			if merr := moveFile(filepath.Join(s.movedDir(), f), filepath.Join(s.SudoersDir, f)); merr != nil {
-				rerrs = append(rerrs, merr)
-			}
-		}
-		for _, g := range addedGroups {
-			if gerr := s.Run("gpasswd", "-a", user, g); gerr != nil {
-				rerrs = append(rerrs, gerr)
-			}
-		}
-		if serr := saveRecord(s, origRec); serr != nil {
-			rerrs = append(rerrs, serr)
-		}
-		if hadDropIn {
-			if derr := writeValidated(s, s.dropIn(), string(prevDropIn)); derr != nil {
-				rerrs = append(rerrs, derr)
-			}
-		} else if derr := os.Remove(s.dropIn()); derr != nil && !os.IsNotExist(derr) {
-			rerrs = append(rerrs, derr)
-		}
-		if len(rerrs) > 0 {
-			return fmt.Errorf("%w (partial rollback failed: %v)", err, errors.Join(rerrs...))
-		}
+	}
+	if len(errs) > 0 {
+		return restored, errors.Join(errs...)
+	}
+	_ = os.Remove(s.movedDir())
+	rec.RemovedGroups = nil
+	rec.MovedFiles = nil
+	rec.Fallback = false
+	if err := saveRecord(s, rec); err != nil {
+		return restored, err
+	}
+	return restored, nil
+}
+
+// Takeover records glocker's management of user's sudo via zz-glocker without
+// editing /etc/group or moving existing sudoers.d files. If a legacy takeover
+// is present, MigrateLegacy restores it first. When line is non-empty, callers
+// apply the blocked/allowed drop-in state via WriteBlocked/ClearBlocked.
+func Takeover(s System, p Plan, user, _ string, a Actions) error {
+	if _, err := MigrateLegacy(s); err != nil {
 		return err
-	}
-	for _, g := range a.Groups {
-		if err := s.Run("gpasswd", "-d", user, g); err != nil {
-			return fail(err)
-		}
-		addedGroups = append(addedGroups, g)
-		if !slices.Contains(rec.RemovedGroups, g) {
-			rec.RemovedGroups = append(rec.RemovedGroups, g)
-		}
-		if err := saveRecord(s, rec); err != nil {
-			return fail(err)
-		}
-	}
-	if len(a.Files) > 0 {
-		if err := os.MkdirAll(s.movedDir(), 0700); err != nil {
-			return fail(err)
-		}
-	}
-	for _, f := range a.Files {
-		if err := moveFile(filepath.Join(s.SudoersDir, f), filepath.Join(s.movedDir(), f)); err != nil {
-			return fail(err)
-		}
-		movedFiles = append(movedFiles, f)
-		if !slices.Contains(rec.MovedFiles, f) {
-			rec.MovedFiles = append(rec.MovedFiles, f)
-		}
-		if err := saveRecord(s, rec); err != nil {
-			return fail(err)
-		}
 	}
 	if a.LegacyLine {
-		// glocker's own old line; nothing of the user's to give back later.
 		if err := stripLegacyLine(s); err != nil {
-			return fail(err)
+			return err
 		}
 	}
+	if err := os.Remove(s.legacyDropIn()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if s.PolkitRulesDir != "" {
+		if err := os.Remove(s.legacyPolkitRule()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	rec := Record{User: user, Plan: p.Name}
+	return saveRecord(s, rec)
+}
 
-	left, err := Survey(s, p, user)
-	if err != nil {
-		return fail(err)
+// WriteBlocked writes /etc/sudoers.d/zz-glocker to negate all prior sudo
+// grants for user via !ALL, followed by blockedLine (if non-empty and not
+// already a !ALL negation for user). Validated by visudo before replacing.
+func WriteBlocked(s System, user, blockedLine string) error {
+	var b strings.Builder
+	b.WriteString("# Managed by glocker: block sudo during active focus (last-match-wins).\n")
+	b.WriteString(user + " ALL=(ALL:ALL) !ALL " + config.SudoersMarker + "\n")
+	trimmed := strings.TrimSpace(blockedLine)
+	if trimmed != "" && !strings.Contains(trimmed, "!ALL") {
+		b.WriteString(trimmed + " " + config.SudoersMarker + "\n")
 	}
-	if len(left.Groups) > 0 || len(left.Files) > 0 {
-		return fail(fmt.Errorf("%s can still sudo outside glocker after the takeover (groups %v, files %v)", user, left.Groups, left.Files))
+	return writeValidated(s, s.dropIn(), b.String())
+}
+
+// ClearBlocked removes glocker's zz-glocker (and any legacy glocker) drop-in
+// so the user's native distro sudo applies untouched.
+func ClearBlocked(s System) error {
+	var errs []error
+	for _, p := range []string{s.dropIn(), s.legacyDropIn()} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("removing %s: %w", p, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // Restore undoes a recorded takeover: moved files go back, groups are rejoined,
@@ -306,8 +342,10 @@ func Restore(s System) error {
 	// (group restore failed with no fallback, or fallback write failed) so the
 	// user keeps admin access.
 	if !fallbackFailed && (!groupFailed || rec.Fallback) {
-		if err := os.Remove(s.dropIn()); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, err)
+		for _, p := range []string{s.dropIn(), s.legacyDropIn()} {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
 		}
 		if err := RemovePolkitAdmin(s); err != nil {
 			errs = append(errs, err)
@@ -338,11 +376,13 @@ func WriteLine(s System, line string) error {
 			line+" "+config.SudoersMarker+"\n")
 }
 
-// SyncPolkitAdmin writes or removes glocker's polkit rule so taken-over users
-// keep Ubuntu's passwordless desktop actions (Wi-Fi, GNOME Settings, mounts,
-// Thunderbolt, printers) even during focus, while admin prompts and
-// root-adjacent actions (apt/PackageKit, fwupd, GVfs admin, fstab) are only
-// allowed outside active focus. No-op when PolkitRulesDir does not exist.
+// SyncPolkitAdmin writes or removes glocker's focus-only polkit rule
+// (00-glocker.rules) and always cleans up the legacy 40-glocker.rules file.
+// Outside active focus (allowed=true), 00-glocker.rules is removed so native
+// distro polkit handles everything identically to before glocker was installed.
+// During active focus (allowed=false), it denies root-escalation and service-
+// control actions and returns ["unix-user:root"] from addAdminRule with zero
+// desktop allowlist. No-op when PolkitRulesDir does not exist.
 func SyncPolkitAdmin(s System, user string, allowed bool) error {
 	if s.PolkitRulesDir == "" {
 		return nil
@@ -350,8 +390,11 @@ func SyncPolkitAdmin(s System, user string, allowed bool) error {
 	if _, err := os.Stat(s.PolkitRulesDir); os.IsNotExist(err) {
 		return nil
 	}
+	if err := os.Remove(s.legacyPolkitRule()); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("removing legacy %s: %w", s.legacyPolkitRule(), err)
+	}
 	rulePath := s.polkitRule()
-	if strings.TrimSpace(user) == "" {
+	if allowed || strings.TrimSpace(user) == "" {
 		if err := os.Remove(rulePath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing %s: %w", rulePath, err)
 		}
@@ -361,56 +404,22 @@ func SyncPolkitAdmin(s System, user string, allowed bool) error {
 	if err != nil {
 		return fmt.Errorf("encoding polkit user: %w", err)
 	}
-	quotedAdmin, err := json.Marshal("unix-user:" + user)
-	if err != nil {
-		return fmt.Errorf("encoding polkit admin user: %w", err)
-	}
+	content := "// Managed by glocker: block polkit privilege escalation during active focus.\n" +
+		"polkit.addRule(function(action, subject) {\n" +
+		"    if (subject.user === " + string(quotedUser) + " && (\n" +
+		"        action.id === \"org.freedesktop.policykit.exec\" ||\n" +
+		"        action.id === \"org.freedesktop.systemd1.manage-units\" ||\n" +
+		"        action.id === \"org.freedesktop.systemd1.manage-unit-files\" ||\n" +
+		"        action.id === \"org.freedesktop.udisks2.filesystem-fstab\" ||\n" +
+		"        action.id === \"org.debian.apt.upgrade-packages\"\n" +
+		"    )) {\n" +
+		"        return polkit.Result.NO;\n" +
+		"    }\n" +
+		"});\n\n" +
+		"polkit.addAdminRule(function(action, subject) {\n" +
+		"    return [\"unix-user:root\"];\n" +
+		"});\n"
 
-	var b strings.Builder
-	b.WriteString("// Managed by glocker: preserve desktop polkit rules for the taken-over user.\n")
-	if allowed {
-		b.WriteString("polkit.addAdminRule(function(action, subject) {\n")
-		b.WriteString("    return [" + string(quotedAdmin) + "];\n")
-		b.WriteString("});\n\n")
-	}
-	b.WriteString("polkit.addRule(function(action, subject) {\n")
-	b.WriteString("    if (subject.local && subject.active && subject.user === " + string(quotedUser) + ") {\n")
-	b.WriteString("        if (action.id === \"org.freedesktop.NetworkManager.settings.modify.system\" ||\n")
-	b.WriteString("            action.id === \"org.gnome.controlcenter.datetime.configure\" ||\n")
-	b.WriteString("            action.id === \"com.canonical.controlcenter.datetime.configure\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-time\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-timezone\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-local-rtc\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-ntp\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.locale1.set-locale\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.locale1.set-keyboard\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.hostname1.set-static-hostname\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.hostname1.set-hostname\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.ModemManager1.Device.Control\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.udisks2.filesystem-mount-system\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.udisks2.encrypted-unlock-system\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.bolt.enroll\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.bolt.authorize\" ||\n")
-	b.WriteString("            action.id === \"org.freedesktop.bolt.manage\" ||\n")
-	b.WriteString("            action.id === \"org.gnome.cpufreqselector\" ||\n")
-	b.WriteString("            action.id === \"com.ubuntu.whoopsiepreferences.change\" ||\n")
-	b.WriteString("            action.id.indexOf(\"org.opensuse.cupspkhelper.mechanism.\") === 0) {\n")
-	b.WriteString("            return polkit.Result.YES;\n")
-	b.WriteString("        }\n")
-	if allowed {
-		b.WriteString("        if (action.id === \"org.debian.apt.upgrade-packages\" ||\n")
-		b.WriteString("            action.id === \"org.freedesktop.packagekit.upgrade-system\" ||\n")
-		b.WriteString("            action.id === \"org.freedesktop.packagekit.trigger-offline-update\" ||\n")
-		b.WriteString("            action.id === \"org.freedesktop.fwupd.update-internal\" ||\n")
-		b.WriteString("            action.id === \"org.gtk.vfs.file-operations-helper\" ||\n")
-		b.WriteString("            action.id === \"org.freedesktop.udisks2.filesystem-fstab\") {\n")
-		b.WriteString("            return polkit.Result.YES;\n")
-		b.WriteString("        }\n")
-	}
-	b.WriteString("    }\n")
-	b.WriteString("});\n")
-
-	content := b.String()
 	if cur, err := os.ReadFile(rulePath); err == nil && string(cur) == content {
 		return nil
 	}

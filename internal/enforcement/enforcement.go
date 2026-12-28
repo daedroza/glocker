@@ -42,12 +42,12 @@ func RunOnce(cfg *config.Config, dryRun bool) {
 	} else {
 		slog.Debug("Sudoers management disabled")
 		if !dryRun {
-			if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
-				if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
-					log.Printf("ERROR restoring allowed sudoers line: %v", err)
+			if sys := sudoplan.Default(); sudoplan.Active(sys) {
+				if err := sudoplan.ClearBlocked(sys); err != nil {
+					log.Printf("ERROR clearing sudoers block: %v", err)
 				} else {
 					if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, true); err != nil {
-						log.Printf("ERROR restoring polkit admin rule: %v", err)
+						log.Printf("ERROR clearing polkit rule: %v", err)
 					}
 					SetSudoForceLocked(false)
 				}

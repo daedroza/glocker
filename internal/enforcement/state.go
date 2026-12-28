@@ -99,12 +99,12 @@ func InitialEnforcement(cfg *config.Config) {
 	} else if !IsSudoForceLocked() {
 		// Reconcile downward: if sudo was taken over earlier and sudoers control
 		// is now disabled, restore the allowed line so sudo isn't left stranded.
-		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
-			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
-				log.Printf("ERROR restoring allowed sudoers line while sudoers is disabled: %v", err)
+		if sys := sudoplan.Default(); sudoplan.Active(sys) {
+			if err := sudoplan.ClearBlocked(sys); err != nil {
+				log.Printf("ERROR clearing sudoers block while sudoers is disabled: %v", err)
 				sudoersRestoreFailed = true
 			} else if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, true); err != nil {
-				log.Printf("ERROR restoring polkit admin rule while sudoers is disabled: %v", err)
+				log.Printf("ERROR clearing polkit rule while sudoers is disabled: %v", err)
 				sudoersRestoreFailed = true
 			}
 		}
@@ -186,11 +186,11 @@ func EnforcementCheck(cfg *config.Config) {
 		}
 		sudoersRestoreFailed = false
 	} else if sudoersRestoreFailed && !IsSudoForceLocked() {
-		if sys := sudoplan.Default(); sudoplan.Active(sys) && cfg.Sudoers.AllowedSudoersLine != "" {
-			if err := sudoplan.WriteLine(sys, cfg.Sudoers.AllowedSudoersLine); err != nil {
-				log.Printf("ERROR retrying restore of allowed sudoers line: %v", err)
+		if sys := sudoplan.Default(); sudoplan.Active(sys) {
+			if err := sudoplan.ClearBlocked(sys); err != nil {
+				log.Printf("ERROR retrying clear of sudoers block: %v", err)
 			} else if err := sudoplan.SyncPolkitAdmin(sys, cfg.User, true); err != nil {
-				log.Printf("ERROR retrying restore of polkit admin rule: %v", err)
+				log.Printf("ERROR retrying clear of polkit rule: %v", err)
 			} else {
 				sudoersRestoreFailed = false
 			}

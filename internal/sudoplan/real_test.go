@@ -41,16 +41,16 @@ func TestRealSystem(t *testing.T) {
 		sort.Strings(dropIns)
 	}
 	t.Logf("fallback on restore: %v", fallback)
-	if err := Takeover(s, p, user, user+" ALL=(ALL) ALL", a); err != nil {
+	if err := Takeover(s, p, user, "", a); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := Survey(s, p, user); err != nil || len(left.Groups)+len(left.Files) > 0 {
-		t.Fatalf("after takeover: %+v %v", left, err)
+	if err := WriteBlocked(s, user, user+" ALL=(ALL) NOPASSWD: /usr/bin/true"); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(read(t, s.dropIn()), user+" ALL=(ALL) ALL") {
-		t.Fatal("drop-in missing the line")
+	if !strings.Contains(read(t, s.dropIn()), user+" ALL=(ALL:ALL) !ALL") {
+		t.Fatal("drop-in missing the !ALL negation line")
 	}
-	if err := WriteLine(s, user+" ALL=(ALL) NOPASSWD: /usr/bin/true"); err != nil {
+	if err := ClearBlocked(s); err != nil {
 		t.Fatal(err)
 	}
 

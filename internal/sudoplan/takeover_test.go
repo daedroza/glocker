@@ -137,7 +137,7 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 	cases := []struct {
 		name, release, sudoers, group string
 		dropIns                       map[string]string
-		wantGroups, wantFiles         []string
+		wantLegacyLine bool
 	}{
 		{
 			name:    "ubuntu cloud image",
@@ -148,22 +148,18 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 				"90-cloud-init-users": "alice ALL=(ALL) NOPASSWD:ALL\n",
 				"README":              "# docs\n",
 			},
-			wantGroups: []string{"sudo"},
-			wantFiles:  []string{"90-cloud-init-users"},
 		},
 		{
-			name:       "debian, root left empty at install",
-			release:    debianRelease,
-			sudoers:    "root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
-			group:      "sudo:x:27:alice\n",
-			wantGroups: []string{"sudo"},
+			name:    "debian, root left empty at install",
+			release: debianRelease,
+			sudoers: "root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
+			group:   "sudo:x:27:alice\n",
 		},
 		{
-			name:       "fedora",
-			release:    fedoraRelease,
-			sudoers:    "root ALL=(ALL) ALL\n%wheel ALL=(ALL) ALL\n#includedir /etc/sudoers.d\n",
-			group:      "wheel:x:10:alice\n",
-			wantGroups: []string{"wheel"},
+			name:    "fedora",
+			release: fedoraRelease,
+			sudoers: "root ALL=(ALL) ALL\n%wheel ALL=(ALL) ALL\n#includedir /etc/sudoers.d\n",
+			group:   "wheel:x:10:alice\n",
 		},
 		{
 			name:    "omarchy",
@@ -173,16 +169,14 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 			dropIns: map[string]string{
 				"04_alice":     "alice ALL=(ALL) ALL\n",
 				"omarchy-dns":  "%wheel ALL=(root) NOPASSWD: /usr/bin/omarchy-dns DHCP\n",
-				"ignored.conf": "alice ALL=(ALL) ALL\n", // sudo skips names with '.'
+				"ignored.conf": "alice ALL=(ALL) ALL\n",
 			},
-			wantFiles: []string{"04_alice"}, // wheel is scoped here, so it stays
 		},
 		{
-			name:       "arch, hand install",
-			release:    archRelease,
-			sudoers:    "root ALL=(ALL:ALL) ALL\n%wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
-			group:      "wheel:x:998:alice\n",
-			wantGroups: []string{"wheel"},
+			name:    "arch, hand install",
+			release: archRelease,
+			sudoers: "root ALL=(ALL:ALL) ALL\n%wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
+			group:   "wheel:x:998:alice\n",
 		},
 	}
 	for _, c := range cases {
@@ -196,31 +190,36 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(a.Groups, c.wantGroups) || !slices.Equal(a.Files, c.wantFiles) {
-				t.Fatalf("survey = groups %v files %v; want %v %v", a.Groups, a.Files, c.wantGroups, c.wantFiles)
+			if a.LegacyLine != c.wantLegacyLine || len(a.Groups) != 0 || len(a.Files) != 0 {
+				t.Fatalf("survey = %+v; want no group/file edits", a)
 			}
 			groupBefore := read(t, s.GroupFile)
-			if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+			if err := Takeover(s, p, "alice", "", a); err != nil {
 				t.Fatal(err)
 			}
 			if !Active(s) {
 				t.Fatal("not active after takeover")
 			}
-			if got := read(t, s.dropIn()); !strings.Contains(got, "alice ALL=(ALL) ALL # GLOCKER-MANAGED\n") {
-				t.Fatalf("drop-in = %q", got)
-			}
-			for _, f := range c.wantFiles {
-				if _, err := os.Stat(filepath.Join(s.SudoersDir, f)); !os.IsNotExist(err) {
-					t.Errorf("%s still in sudoers.d", f)
-				}
-			}
-			if left, err := Survey(s, p, "alice"); err != nil || len(left.Groups)+len(left.Files) > 0 {
-				t.Fatalf("after takeover: %+v %v", left, err)
+			if read(t, s.GroupFile) != groupBefore {
+				t.Error("group file was modified")
 			}
 			if c.sudoers != read(t, s.Sudoers) {
 				t.Error("main sudoers was edited")
 			}
-
+			if err := WriteBlocked(s, "alice", "alice ALL=(ALL) NOPASSWD: /usr/bin/true"); err != nil {
+				t.Fatal(err)
+			}
+			gotDropIn := read(t, s.dropIn())
+			if !strings.Contains(gotDropIn, "alice ALL=(ALL:ALL) !ALL # GLOCKER-MANAGED\n") ||
+				!strings.Contains(gotDropIn, "alice ALL=(ALL) NOPASSWD: /usr/bin/true # GLOCKER-MANAGED\n") {
+				t.Fatalf("drop-in = %q", gotDropIn)
+			}
+			if err := ClearBlocked(s); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(s.dropIn()); !os.IsNotExist(err) {
+				t.Error("zz-glocker not removed by ClearBlocked")
+			}
 			if err := Restore(s); err != nil {
 				t.Fatal(err)
 			}
@@ -229,12 +228,6 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 			}
 			if _, err := os.Stat(s.StateDir); !os.IsNotExist(err) {
 				t.Error("state dir left behind")
-			}
-			if _, err := os.Stat(s.dropIn()); !os.IsNotExist(err) {
-				t.Error("drop-in left behind")
-			}
-			if got := userGroups(s.GroupFile, "alice"); !slices.Equal(got, userGroups(writeTemp(t, groupBefore), "alice")) {
-				t.Errorf("groups after restore = %v, before %q", got, groupBefore)
 			}
 			for n, content := range c.dropIns {
 				if got := read(t, filepath.Join(s.SudoersDir, n)); got != content {
@@ -245,21 +238,16 @@ func TestTakeoverAndRestorePerDistro(t *testing.T) {
 	}
 }
 
-func writeTemp(t *testing.T, content string) string {
-	p := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(p, []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
 func TestSurveyRefuses(t *testing.T) {
-	ubuntu := func(sudoers, group string) System { return fakeSystem(t, ubuntuRelease, sudoers, group, nil) }
+	ubuntu := func(sudoers, group string, dropIns map[string]string) System {
+		return fakeSystem(t, ubuntuRelease, sudoers, group, dropIns)
+	}
 	p := plan(t, "ubuntu")
 	cases := map[string]System{
-		"no includedir":          ubuntu("root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n", "sudo:x:27:alice\n"),
-		"direct line in sudoers": ubuntu("alice ALL=(ALL) ALL\n@includedir /etc/sudoers.d\n", ""),
-		"unexpected group":       ubuntu("%admins ALL=(ALL) ALL\n@includedir /etc/sudoers.d\n", "admins:x:5:alice\n"),
+		"no includedir":            ubuntu("root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n", "sudo:x:27:alice\n", nil),
+		"user grant after include": ubuntu("@includedir /etc/sudoers.d\nalice ALL=(ALL) ALL\n", "", nil),
+		"grp grant after include":  ubuntu("@includedir /etc/sudoers.d\n%sudo ALL=(ALL:ALL) ALL\n", "sudo:x:27:alice\n", nil),
+		"drop-in after zz-glocker": ubuntu("%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n", map[string]string{"zzz-override": "alice ALL=(ALL) ALL\n"}),
 	}
 	for name, s := range cases {
 		if _, err := Survey(s, p, "alice"); err == nil {
@@ -277,7 +265,7 @@ func TestTakeoverStripsLegacyLine(t *testing.T) {
 	if err != nil || !a.LegacyLine {
 		t.Fatalf("survey = %+v, %v; want LegacyLine", a, err)
 	}
-	if err := Takeover(s, plan(t, "fedora"), "alice", "alice ALL=(ALL) ALL", a); err != nil {
+	if err := Takeover(s, plan(t, "fedora"), "alice", "", a); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, s.Sudoers); strings.Contains(got, "GLOCKER-MANAGED") || !strings.HasSuffix(got, "\n") {
@@ -285,39 +273,10 @@ func TestTakeoverStripsLegacyLine(t *testing.T) {
 	}
 }
 
-// A failure part-way rolls back to the starting state.
-func TestTakeoverRollsBack(t *testing.T) {
-	s := fakeSystem(t, ubuntuRelease, "%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n",
-		map[string]string{"90-cloud-init-users": "alice ALL=(ALL) NOPASSWD:ALL\n"})
-	a, err := Survey(s, plan(t, "ubuntu"), "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := s.Run
-	s.Run = func(name string, args ...string) error {
-		if name == "gpasswd" && args[0] == "-d" {
-			return errors.New("gpasswd: boom")
-		}
-		return run(name, args...)
-	}
-	if err := Takeover(s, plan(t, "ubuntu"), "alice", "alice ALL=(ALL) ALL", a); err == nil {
-		t.Fatal("takeover succeeded, want error")
-	}
-	if Active(s) {
-		t.Error("record left after rollback")
-	}
-	if _, err := os.Stat(s.dropIn()); !os.IsNotExist(err) {
-		t.Error("drop-in left after rollback")
-	}
-	if !slices.Contains(userGroups(s.GroupFile, "alice"), "sudo") {
-		t.Error("alice lost sudo group")
-	}
-}
-
-func TestWriteLineValidates(t *testing.T) {
+func TestWriteBlockedValidates(t *testing.T) {
 	s := fakeSystem(t, ubuntuRelease, "", "", nil)
 	s.Run = func(string, ...string) error { return errors.New("syntax error") }
-	if err := WriteLine(s, "alice ALL=(ALL) ALL"); err == nil {
+	if err := WriteBlocked(s, "alice", ""); err == nil {
 		t.Fatal("want validation error")
 	}
 	if _, err := os.Stat(s.dropIn()); !os.IsNotExist(err) {
@@ -325,71 +284,78 @@ func TestWriteLineValidates(t *testing.T) {
 	}
 }
 
-// Debian where the user's only sudo is glocker's old line (they left the sudo
-// group): with root locked, uninstall must not leave them without root.
-func TestRestoreFallbackWhenNoOwnSudo(t *testing.T) {
-	s := fakeSystem(t, debianRelease,
-		"root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\nalice  ALL=(ALL) NOPASSWD:ALL # GLOCKER-MANAGED\n",
+func TestMigrateLegacyRestoresGroupsAndFiles(t *testing.T) {
+	s := fakeSystem(t, ubuntuRelease,
+		"root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
 		"sudo:x:27:\n", nil)
-	p := plan(t, "debian")
-	a, err := Survey(s, p, "alice")
-	if err != nil {
+	if err := os.MkdirAll(s.movedDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if !NeedsFallback(s, a) {
-		t.Fatal("want NeedsFallback with no own sudo and root locked")
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+	if err := os.WriteFile(filepath.Join(s.movedDir(), "90-local"), []byte("alice ALL=(ALL) ALL\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Restore(s); err != nil {
+	if err := os.WriteFile(s.legacyDropIn(), []byte("alice ALL=(ALL) ALL # GLOCKER-MANAGED\n"), 0o440); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, FallbackFile(s, "alice")); got != "alice ALL=(ALL) ALL\n" {
-		t.Fatalf("fallback = %q", got)
+	if err := os.WriteFile(s.legacyPolkitRule(), []byte("// old\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(read(t, s.Sudoers), "GLOCKER-MANAGED") {
-		t.Error("legacy line not stripped")
+	if err := saveRecord(s, Record{User: "alice", Plan: "ubuntu", RemovedGroups: []string{"sudo"}, MovedFiles: []string{"90-local"}, Fallback: true}); err != nil {
+		t.Fatal(err)
 	}
 
-	// A reinstall treats the fallback as the user's own sudo, and gives it back.
-	a, err = Survey(s, p, "alice")
-	if err != nil || !slices.Equal(a.Files, []string{filepath.Base(FallbackFile(s, "alice"))}) || NeedsFallback(s, a) {
-		t.Fatalf("reinstall survey = %+v, %v", a, err)
+	// On gpasswd -a failure, legacy drop-in must remain so user doesn't lose sudo.
+	origRun := s.Run
+	s.Run = func(name string, args ...string) error {
+		if name == "gpasswd" && len(args) > 0 && args[0] == "-a" {
+			return os.ErrPermission
+		}
+		return origRun(name, args...)
+	}
+	if _, err := MigrateLegacy(s); err == nil {
+		t.Fatal("expected MigrateLegacy error on gpasswd -a failure")
+	}
+	if _, err := os.Stat(s.legacyDropIn()); err != nil {
+		t.Fatalf("legacy drop-in must stay when group restore fails: %v", err)
+	}
+
+	s.Run = origRun
+	restored, err := MigrateLegacy(s)
+	if err != nil {
+		t.Fatalf("MigrateLegacy: %v", err)
+	}
+	if !slices.Equal(restored, []string{"sudo"}) {
+		t.Fatalf("restored groups = %v, want [sudo]", restored)
+	}
+	if !slices.Contains(userGroups(s.GroupFile, "alice"), "sudo") {
+		t.Fatal("alice was not restored to sudo group")
+	}
+	if got := read(t, filepath.Join(s.SudoersDir, "90-local")); got != "alice ALL=(ALL) ALL\n" {
+		t.Fatalf("moved file not restored: %q", got)
+	}
+	for _, gone := range []string{s.legacyDropIn(), s.legacyPolkitRule()} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("legacy file %s still exists", gone)
+		}
+	}
+	if !Active(s) {
+		t.Fatal("takeover record should remain active after migration")
+	}
+	rec, err := loadRecord(s)
+	if err != nil || len(rec.RemovedGroups) != 0 || len(rec.MovedFiles) != 0 || rec.Fallback {
+		t.Fatalf("record not cleaned after migration: %+v %v", rec, err)
 	}
 }
 
-// With a root password set (Debian's other installer path), su still works, so
-// an exact restore — no sudo — is right.
-func TestRestoreNoFallbackWithRootPassword(t *testing.T) {
-	s := fakeSystem(t, debianRelease, "root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:\n", nil)
-	if err := os.WriteFile(s.Shadow, []byte("root:$y$j9T$abc:20000:0:99999:7:::\n"), 0600); err != nil {
+func TestRestoreLegacyKeepsDropInWhenGroupAddFails(t *testing.T) {
+	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:\n", nil)
+	if err := os.WriteFile(s.dropIn(), []byte("alice ALL=(ALL:ALL) !ALL # GLOCKER-MANAGED\n"), 0o440); err != nil {
 		t.Fatal(err)
 	}
-	p := plan(t, "debian")
-	a, _ := Survey(s, p, "alice")
-	if NeedsFallback(s, a) {
-		t.Fatal("no fallback when root has a password")
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+	if err := os.WriteFile(s.polkitRule(), []byte("// focus\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Restore(s); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(FallbackFile(s, "alice")); !os.IsNotExist(err) {
-		t.Error("fallback written despite root password")
-	}
-}
-
-func TestRestoreKeepsDropInWhenGroupAddFails(t *testing.T) {
-	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n", nil)
-	p := plan(t, "ubuntu")
-	a, err := Survey(s, p, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+	if err := saveRecord(s, Record{User: "alice", Plan: "ubuntu", RemovedGroups: []string{"sudo"}}); err != nil {
 		t.Fatal(err)
 	}
 	origRun := s.Run
@@ -405,8 +371,15 @@ func TestRestoreKeepsDropInWhenGroupAddFails(t *testing.T) {
 	if _, err := os.Stat(s.dropIn()); err != nil {
 		t.Fatalf("drop-in must be kept when group restore fails and no fallback exists: %v", err)
 	}
-	if !Active(s) {
-		t.Fatal("takeover record must stay present for retry")
+	if _, err := os.Stat(s.polkitRule()); err != nil {
+		t.Fatalf("polkit rule must be kept when group restore fails without fallback: %v", err)
+	}
+	s.Run = origRun
+	if err := Restore(s); err != nil {
+		t.Fatalf("Restore retry failed: %v", err)
+	}
+	if _, err := os.Stat(s.polkitRule()); !os.IsNotExist(err) {
+		t.Fatalf("expected polkit rule removed after successful Restore, err=%v", err)
 	}
 }
 
@@ -428,14 +401,12 @@ func TestStatusReasonRoundTrip(t *testing.T) {
 
 func TestRestoreKeepsDropInWhenFallbackWriteFails(t *testing.T) {
 	s := fakeSystem(t, debianRelease,
-		"root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\nalice  ALL=(ALL) NOPASSWD:ALL # GLOCKER-MANAGED\n",
+		"root\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
 		"sudo:x:27:\n", nil)
-	p := plan(t, "debian")
-	a, err := Survey(s, p, "alice")
-	if err != nil {
+	if err := os.WriteFile(s.dropIn(), []byte("alice ALL=(ALL) ALL # GLOCKER-MANAGED\n"), 0o440); err != nil {
 		t.Fatal(err)
 	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
+	if err := saveRecord(s, Record{User: "alice", Plan: "debian", Fallback: true}); err != nil {
 		t.Fatal(err)
 	}
 	origRun := s.Run
@@ -456,149 +427,59 @@ func TestRestoreKeepsDropInWhenFallbackWriteFails(t *testing.T) {
 	}
 }
 
-func TestTakeoverRerunDedupsAndKeepsExistingOnFailure(t *testing.T) {
-	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
-		"sudo:x:27:alice\n", map[string]string{"90-local": "alice ALL=(ALL) ALL\n"})
-	p := plan(t, "ubuntu")
-	a, err := Survey(s, p, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
-		t.Fatal(err)
-	}
-
-	// Re-run with a new failing group action: existing takeover must survive.
-	origRun := s.Run
-	s.Run = func(name string, args ...string) error {
-		if name == "gpasswd" && len(args) >= 3 && args[0] == "-d" && args[2] == "bogus" {
-			return errors.New("boom")
-		}
-		return origRun(name, args...)
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) NOPASSWD:ALL", Actions{Groups: []string{"bogus"}}); err == nil {
-		t.Fatal("expected re-run error")
-	}
-	if !Active(s) {
-		t.Fatal("existing takeover record was torn down on re-run failure")
-	}
-	if got := read(t, s.dropIn()); !strings.Contains(got, "alice ALL=(ALL) ALL # GLOCKER-MANAGED\n") {
-		t.Fatalf("previous drop-in not restored: %q", got)
-	}
-
-	// Re-run with already-recorded entries: slices must not duplicate.
-	s.Run = origRun
-	if err := os.WriteFile(filepath.Join(s.SudoersDir, "90-local"), []byte("alice ALL=(ALL) ALL\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", Actions{Groups: []string{"sudo"}, Files: []string{"90-local"}}); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := loadRecord(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rec.RemovedGroups) != 1 || len(rec.MovedFiles) != 1 {
-		t.Fatalf("record duplicated entries: groups=%v files=%v", rec.RemovedGroups, rec.MovedFiles)
-	}
-}
-
-func TestSyncPolkitAdminAndRestore(t *testing.T) {
+func TestSyncPolkitAdminFocusOnly(t *testing.T) {
 	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n", nil)
+	if err := os.WriteFile(s.legacyPolkitRule(), []byte("// legacy 40-glocker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	// Allowed writes 40-glocker.rules with mode 0644, admin rule, safe desktop actions,
-	// and root-adjacent actions.
+	// Allowed removes both 00-glocker.rules and legacy 40-glocker.rules.
 	if err := SyncPolkitAdmin(s, "alice", true); err != nil {
 		t.Fatalf("SyncPolkitAdmin(true): %v", err)
 	}
+	for _, gone := range []string{s.polkitRule(), s.legacyPolkitRule()} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed when allowed, err=%v", gone, err)
+		}
+	}
+
+	// Disallowed writes 00-glocker.rules (mode 0644) with deny rules and root admin rule,
+	// and NO desktop allowlist.
+	if err := SyncPolkitAdmin(s, "alice", false); err != nil {
+		t.Fatalf("SyncPolkitAdmin(false): %v", err)
+	}
 	info, err := os.Stat(s.polkitRule())
 	if err != nil {
-		t.Fatalf("expected polkit rule created: %v", err)
+		t.Fatalf("expected 00-glocker.rules created: %v", err)
 	}
 	if info.Mode().Perm() != 0o644 {
 		t.Fatalf("polkit rule mode = %o, want 0644", info.Mode().Perm())
 	}
-	allowedContent := read(t, s.polkitRule())
+	content := read(t, s.polkitRule())
 	for _, want := range []string{
-		`return ["unix-user:alice"];`,
-		`org.freedesktop.NetworkManager.settings.modify.system`,
-		`org.freedesktop.packagekit.upgrade-system`,
-		`org.gtk.vfs.file-operations-helper`,
+		`org.freedesktop.policykit.exec`,
+		`org.freedesktop.systemd1.manage-units`,
+		`org.freedesktop.systemd1.manage-unit-files`,
+		`org.freedesktop.udisks2.filesystem-fstab`,
+		`org.debian.apt.upgrade-packages`,
+		`return polkit.Result.NO;`,
+		`return ["unix-user:root"];`,
 	} {
-		if !strings.Contains(allowedContent, want) {
-			t.Fatalf("allowed polkit rule missing %q:\n%s", want, allowedContent)
+		if !strings.Contains(content, want) {
+			t.Fatalf("focus polkit rule missing %q:\n%s", want, content)
 		}
 	}
-
-	// Disallowed keeps safe desktop actions passwordless, while dropping admin rule
-	// and root-adjacent actions.
-	if err := SyncPolkitAdmin(s, "alice", false); err != nil {
-		t.Fatalf("SyncPolkitAdmin(false): %v", err)
-	}
-	lockedContent := read(t, s.polkitRule())
-	if !strings.Contains(lockedContent, `org.freedesktop.NetworkManager.settings.modify.system`) {
-		t.Fatalf("locked polkit rule missing safe desktop action:\n%s", lockedContent)
-	}
-	for _, gone := range []string{
-		`addAdminRule`,
-		`org.freedesktop.packagekit.upgrade-system`,
-		`org.gtk.vfs.file-operations-helper`,
-	} {
-		if strings.Contains(lockedContent, gone) {
-			t.Fatalf("locked polkit rule must omit %q:\n%s", gone, lockedContent)
-		}
-	}
-
-	// RemovePolkitAdmin deletes 40-glocker.rules completely.
-	if err := RemovePolkitAdmin(s); err != nil {
-		t.Fatalf("RemovePolkitAdmin: %v", err)
-	}
-	if _, err := os.Stat(s.polkitRule()); !os.IsNotExist(err) {
-		t.Fatalf("expected polkit rule removed by RemovePolkitAdmin, err=%v", err)
+	if strings.Contains(content, "NetworkManager") || strings.Contains(content, "polkit.Result.YES") {
+		t.Fatalf("focus polkit rule must not carry a desktop allowlist:\n%s", content)
 	}
 
 	// Missing PolkitRulesDir is a no-op and does not create the directory.
 	missingDir := filepath.Join(t.TempDir(), "no-polkit")
 	noPolkit := System{PolkitRulesDir: missingDir}
-	if err := SyncPolkitAdmin(noPolkit, "alice", true); err != nil {
+	if err := SyncPolkitAdmin(noPolkit, "alice", false); err != nil {
 		t.Fatalf("SyncPolkitAdmin with missing dir: %v", err)
 	}
 	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
 		t.Fatalf("must not create missing PolkitRulesDir")
-	}
-
-	// Restore removes the polkit rule on success, and keeps it when gpasswd -a fails without fallback.
-	p := plan(t, "ubuntu")
-	a, err := Survey(s, p, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Takeover(s, p, "alice", "alice ALL=(ALL) ALL", a); err != nil {
-		t.Fatal(err)
-	}
-	if err := SyncPolkitAdmin(s, "alice", true); err != nil {
-		t.Fatal(err)
-	}
-
-	origRun := s.Run
-	s.Run = func(name string, args ...string) error {
-		if name == "gpasswd" && len(args) > 0 && args[0] == "-a" {
-			return os.ErrPermission
-		}
-		return origRun(name, args...)
-	}
-	if err := Restore(s); err == nil {
-		t.Fatal("expected Restore error when gpasswd -a fails")
-	}
-	if _, err := os.Stat(s.polkitRule()); err != nil {
-		t.Fatalf("polkit rule must be kept when group restore fails without fallback: %v", err)
-	}
-
-	s.Run = origRun
-	if err := Restore(s); err != nil {
-		t.Fatalf("Restore retry failed: %v", err)
-	}
-	if _, err := os.Stat(s.polkitRule()); !os.IsNotExist(err) {
-		t.Fatalf("expected polkit rule removed after successful Restore, err=%v", err)
 	}
 }
