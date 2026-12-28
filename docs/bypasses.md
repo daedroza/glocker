@@ -11,33 +11,21 @@ here; this file is the reference list, not a status tracker.
 
 ## 1. DNS-over-HTTPS
 
-`/etc/hosts` is consulted by glibc's resolver. A browser doing its own DoH never
-touches it. Firefox `network.trr.mode=3` and Chrome's "Use secure DNS" are both
-a checkbox in Settings.
+Because `glocker` now blocks domains via managed browser policies
+(`internal/browserpolicy`: Firefox `WebsiteFilter.Block` and Chromium-family
+`URLBlocklist`) rather than `/etc/hosts`, DNS-over-HTTPS no longer bypasses
+domain blocking in those browsers. Non-browser clients are not covered by
+browser policies.
 
-`internal/install/firefox.go` merges its keys into the existing
-`/etc/firefox/policies/policies.json` (prior values restored on uninstall): it
-force-installs the extension and sets `DisablePrivateBrowsing`, but sets **no
-`DNSOverHTTPS` policy and no locked `Preferences`**. For Chrome-family browsers,
-`internal/install/chrome.go` writes a managed policy (Chrome, Chromium, Brave,
-Edge) with `DnsOverHttpsMode: "off"`, plus `IncognitoModeAvailability: 1`
-(incognito off) and `BrowserGuestModeEnabled: false`, so there's no extension-free
-window to use instead.
-
-**Status:** open for Firefox, closed for Chrome-family browsers. The largest hole
-— it voids the entire hosts layer in seconds.
-**Close it with:** `"DNSOverHTTPS": {"Enabled": false, "Locked": true}` in the
-Firefox policy.
+**Status:** closed for Firefox and Chromium-family browsers (native installs);
+verify Snap/Flatpak policy pickup via `about:policies` or `chrome://policy`.
 
 ## 2. Subdomains
 
-`internal/enforcement/hosts.go` emits only `domain` and `www.domain` (four lines:
-v4/v6 × bare/www). `old.reddit.com`, `m.youtube.com`, `i.redd.it` all resolve.
+Browser policy patterns match subdomains automatically (`*://*.example.com/*` in
+Firefox and bare `example.com` in Chromium-family `URLBlocklist`).
 
-**Status:** open. Structural to hosts-file blocking — a hosts file cannot
-wildcard.
-**Close it with:** either an explicit subdomain list per domain in the config, or
-the local-resolver approach (see "The structural fix" below).
+**Status:** closed for supported browsers.
 
 ## 3. SOCKS proxy with remote DNS
 
@@ -83,15 +71,12 @@ clearly decided — deliberately out of scope for now.
 
 ## 7. Unprivileged mount namespace
 
-`unshare -Urm` followed by a bind-mount of a clean hosts file. The daemon's own
-view of `/etc/hosts` stays pristine, so nothing trips, and no checksum changes.
+This previously bypassed `/etc/hosts` blocking via `unshare -Urm` and a
+bind-mounted hosts file. Because domain blocking now uses managed browser
+policies instead of `/etc/hosts`, that specific hosts bind-mount bypass no
+longer applies.
 
-**Status:** open, and **unverified** — needs testing on Debian 13 to confirm
-whether unprivileged userns is enabled (it usually is). If it is, this is a
-complete, silent, no-root bypass of the hosts layer.
-**Close it with:** `kernel.unprivileged_userns_clone=0` / the equivalent
-`user.max_user_namespaces` sysctl, as a precheck finding rather than something
-glocker enforces.
+**Status:** obsolete for domain blocking.
 
 ## 8. A second device
 

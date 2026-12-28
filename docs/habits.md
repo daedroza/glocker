@@ -170,117 +170,51 @@ key. For example, if you want to block twitter.
     list: 
       - name: "twitter.com"
       
-it will be blocked and you cannot view it. There are some sites which
-you want to block *most* of the time but might want to unblock for
-short periods (e.g. YouTube if you need to watch a tutorial about
-something you need). You can configure this by setting an 
+it will be blocked in Firefox and Chromium-family browsers via managed
+policies while a focus session is active (when `focus.domains` is enabled).
+To visit a site temporarily, pause the focus session with
+`glocker -pause <duration>` (for example, `glocker -pause 15m`), which runs
+the mindful typing challenge if enabled. Run `glocker -resume` to end a timed
+pause early, or `glocker -pause permanent` to stop focus completely.
 
-    list: 
-      - name: "twitter.com"
-        unblockable: true
-        
-You can unblock such domains by issuing a `glocker -unblock twitter.com:research` command which
-will unblock `twitter.com`. The *unblocking* settings are inside the
-`domains.unblocking` stanza. There are a few settings inside here that
-we can cover. First of all the `reasons` key gives a list of reasons
-which are acceptable inputs to the `-unblock` command. If you're
-honest with these, it's recorded so that you know *why* you're
-unblocking. There's a `log_file` which you probably shouldn't
-change. It's where unblocks are recorded. When you unblock, the site
-will remain unblocked for `temp_unblock_time` minutes. And finally,
-there's a cap on the number of times you can unblock which is
-specified in `max_per_day`. A typical `unblocking` section looks like
-
-    unblocking:
-      reasons: ["work", "research", "emergency", "entertainment", "education", "relax"]
-      log_file: "/var/log/glocker/unblocks.log"
-      temp_unblock_time: 20        # minutes a domain stays unblocked
-      max_per_day: 3               # max unblocks per calendar day (0 = unlimited)
-
-Going back to the list of domains, you might want to block domains
-only during some times of the day. You specify that like so
-(e.g. block `twitter.com` from 9:00 to 17:00 and again from 21:00 to 2:00)
-during weekdays but relax the schedule on weekends.
-
-    - name: "twitter.com"
-      unblockable: false
-      block_windows:
-        # Blocked during work hours on weekdays
-        - start: "09:00"
-          end: "17:00"
-          days: ["Mon", "Tue", "Wed", "Thu", "Fri"]
-        # Also blocked in the evening (to encourage sleep)
-        - start: "21:00"
-          end: "2:00"
-          days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-          
-For large lists of domains, it supports an `!include` directive like
-so
+Domains live in `conf.d/personal-domains.yaml` and are pulled in via the
+`!include` directive:
 
     list:
-         - !include conf.d/domains-social-media.yaml
-         
-Each of the files `!included` here are a list of domains. This is
-convenient when the list gets large. There is a helper program called
-`update_domains.py` which can be used to write out several large
-domain lists from public sources.
+         - !include conf.d/personal-domains.yaml
 
-When you hit a blocked domain from any program (not just your
-browser), an alarm can be configured using the
-`blocked_access_command`. I set it to something like 
-`mpg123 /home/user/Downloads/alarm.mp3`. 
+Note that Firefox caps `WebsiteFilter.Block` at 1,000 match patterns, and
+glocker emits two patterns per domain (`*://example.com/*` and
+`*://*.example.com/*`), so keep the list under roughly 500 domains.
 
 Sometimes, you end up visiting a site which you decide you want to
-stay off of. You can use the `glocker -block` to block it on an ad-hoc
-basis. This will block the domain but it will not survive a
-restart or reinstall (saving in `-edit` restarts glocker). We will come back to this later. However, for many programs
-(mostly browsers), resolved hostnames are cached. If you include a
-program inside the `domains.kill_on_block` list, glocker will kill
-them when you block a domain so that resolved domains will get
-cleared. It's a little inconvenient but it's effective. To make it
-permanent, you need to edit the config file. 
+stay off of. You can use `glocker -block` to add it in memory for the active
+or next focus session. This will not survive a restart or reinstall (saving
+in `-edit` restarts glocker). If you include a browser inside the
+`domains.kill_on_block` list, glocker restarts it on `-block` while focus is
+active so the updated policy applies immediately. To make the block
+permanent, add it in `sudo glocker -edit`.
 
 
 #### Programs
 
 One of the other problems I had was that I'd sit in the evening and
 end up playing casual games. This would affect my bedtime. Glocker can
-kill programs just like it blocks domains and the stanza that handles
-this is `programs`. Setting `enabled` to `true` will turn this on. The
-`check_interval_seconds` is how frequently it will check for the
-programs running. 5 is reasonable and it's the default. Then there's a
-`list`. An entry like 
+kill programs while a focus session is active when `focus.programs` is
+enabled. The `check_interval_seconds` is how frequently it checks running
+processes (5 is the default). Then there's a `list`:
 
     list:
       - name: "brave"
       
-will kill the Brave browser as soon as it's seen. Just like the
-domains, you can specify time slots where the killing will
-happen. Here's a more detailed example to make sure Brave can't be run
-from 20:00 to 5:00 the next day. 
+will kill the Brave browser while focus is active. To use a listed program
+temporarily, pause focus with `glocker -pause <duration>`. The `-block-app`
+command adds a program in memory for the active or next focus session (it
+does not survive a restart or reinstall). To make it permanent, add it in
+`sudo glocker -edit`.
 
-    - name: "brave"
-      kill_windows:
-        - start: "20:00"
-          end: "05:00"
-          days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-Sometimes though, a program that you genuinely need (e.g. your primary
-browser - firefox) gets killed in a kill window but you still need
-it. If you mark a program with `extendible:true`, a one time one hour
-extension can be requested for it every 24 hours with `glocker -extend firefox:work` 
-where you specify the reason for extension and the program similar to
-how we unblock domains using `-unblock`. And similar to the domains,
-there's a `-block-app` command for `glocker` which will allow you to
-mark a program as not allowed. It will start killing it if it
-starts. And just like domains, this is not a persistent change. It
-will not survive a restart or reinstall (saving in `-edit` restarts
-glocker). If you want it to be, you need to edit the config file and
-add it there. 
-
-I add browsers which aren't supported by Glocker and which bypass
-local DNS lookup (e.g. like Mullvad) to this so that they're not
-allowed to run.
+I add browsers which aren't supported by Glocker (e.g. Mullvad) to this so
+they aren't allowed to run during focus.
 
 #### Content
 
@@ -327,42 +261,25 @@ One of the problems with any of these things is that if you have
 `root` on the system, you will be able to bypass them thereby making
 the whole thing just an inconvenience rather than a
 restriction. glocker has a feature where it can lock you out of sudo
-for a period of time. When you're locked out, you can interact with
-glocker only via. the command line (ie. glocker commands). Some of
-them are disabled (e.g. `-uninstall`) and the files which it uses to
-enforce blocking are not editable unless you have root. This is
-controlled with the `sudoers` stanza. It also has an `enabled` key to
-turn it on. It does its work by swapping out the
-`allowed_sudoers_line` with the `blocked_sudoers_line` outside of the
-`allow_windows`. Inside the window, `allowed_sudoers_line` will be
-in `/etc/sudoers.d/glocker` and outside the window, it will be
-`blocked_sudoers_line`. For this to hold, glocker has to be your only
-way to sudo. So on Debian, Ubuntu, Fedora, Omarchy and Arch, the
-install takes over your existing sudo access (it removes you from the
-`sudo`/`wheel` group or moves your own sudoers file aside) and
-`-uninstall` puts it back. On other distributions, the sudo window
-isn't available. A line like 
+for a period of time. When focus is active and `focus.sudoers` is enabled,
+glocker writes `/etc/sudoers.d/zz-glocker` with `!ALL` (plus your optional
+`blocked_sudoers_line`) so last-match-wins evaluation blocks sudo without
+removing your user from `sudo`/`wheel`. Outside active focus, `zz-glocker`
+and the focus-only polkit rule (`00-glocker.rules`) are removed, so native
+sudo and desktop polkit prompts behave identically to before glocker was
+installed. A line like 
 
     john ALL=(ALL) NOPASSWD: /usr/bin/apt, /usr/bin/dmesg, /sbin/service docker *, /sbin/service networking *
 
-will allow the user `john` to run only the `apt`, `dmesg`, `service docker *` 
-commands and `service networking *` commands. To keep the whole thing
-open which the `allowed_sudoers_line` does, we set it to 
+in `blocked_sudoers_line` allows the user `john` to run only those commands
+while focus is active.
 
-    john ALL=(ALL) NOPASSWD:ALL
+While the mechanism is simple, this is the crux of the enforcement. Without
+restricting root during active focus, you can kill glocker or break out of
+the environment it puts you in.
 
-While the mechanism is simple, this is the crux of the enforcement. If
-you don't have unrestricted root, you simply cannot edit the hosts
-file, kill glocker or break out of the environment it puts you
-in. Without this, any measure that you implement will be
-circumventable. 
-
-A side effect of this is that you can only upgrade glocker, edit the
-config or do other things like that within your sudo window. I
-generally give myself sudo within my working hours since I might need
-to twiddle with my laptop but over time, I've figured out which are
-the main commands I needed (apt, dmesg etc.) and just given myself
-rights to run those as root. 
+A side effect of this is that you can only edit the config with
+`sudo glocker -edit` while focus is idle or paused.
 
 ### Uninstallation
 
@@ -373,8 +290,8 @@ as root. The valid reasons are in `lifecycle.reasons` and
 `lifecycle.log_file` has the name of the file which holds the
 information on uninstallations.
 
-However, even in the sudo window, if you just uninstall it, it's not
-very useful so we have something called `mindful`. This is
+However, if you can just uninstall or pause at any moment, it's not very
+useful, so we have `mindful`. This is
 something to battle what Nir Eyal calls a *liminal moment* in his
 book. Imagine you're tired or stressed and want a quick break. Now,
 the comfort of the habit that you want to break becomes appealing and
@@ -533,23 +450,17 @@ socket. In this section, we will discuss the common ones. You can use
 `glocker -help` to get a quick list. 
 
 ### Changing restrictions
-1. `-add-keyword` - Will add a new word to the url and content keyword
-   lists for blocking. So if you do `glocker -add-keyword linux`, then
-   your browser will block all sites that mention linux. 
-1. `-block` - Will add the supplied host to the blocklist
-1. `-block-app` - Will add the supplied program to the blocklist
-1. `-lock` - Will immediately lock sudo (even if you're in an available
-   window). 
-1. `-panic` - We discussed this above. Will prevent you from using
-   your machine for a while. 
-1. `-unblock` - We discussed this above. This allows you to
-   temporarily unblock a domain.
-1. `-extend` - Allows temporary usage of a program outside of it's
-   actual allowed window. Details are discussed above. 
+1. `-focus` - Start a focus session (e.g. `30m`, `8h30m`, or `permanent`).
+1. `-pause` - Pause focus (e.g. `15m`, or `permanent` to stop); mindful-gated.
+1. `-resume` - End a timed pause early.
+1. `-block` - Add the supplied host in memory for the active or next focus session.
+1. `-block-app` - Add the supplied program in memory for the active or next focus session.
+1. `-lock` - Lock sudoers outside focus until restart.
+1. `-panic` - Suspend the machine for `panic.duration` minutes.
    
-Restrictions made using the above commands don't survive a restart
-or reinstall (saving in `-edit` restarts glocker). If you want to make them permanent, you need to edit the
-config file and restart glocker.
+Restrictions made with `-block` and `-block-app` don't survive a restart
+or reinstall (saving in `-edit` restarts glocker). To make them permanent,
+add them in `sudo glocker -edit`.
 
 ### Lifecycle
 1. `-install` - Install glocker and helper programs. Will also start
@@ -596,9 +507,9 @@ downloads and verifies the latest signed release, runs the setup wizard
 (`glocker -init`) and installs it, asking for sudo.
 
 There's no `conf/` directory with this install; the config lives in
-`/etc/glocker/`. Change it with `sudo glocker -edit` inside your sudo window
-(without sudo it opens read-only), or edit the files by hand and restart the
-daemon:
+`/etc/glocker/`. Change it with `sudo glocker -edit` while focus is idle or
+paused (without sudo it opens read-only), or edit the files by hand and
+restart the daemon:
 
     sudoedit /etc/glocker/config.yaml
     sudo systemctl restart glocker
@@ -608,35 +519,19 @@ Your own blocked sites are in `/etc/glocker/conf.d/personal-domains.yaml`.
 
 ### Source install 
 Glocker is installed through the `Makefile` in the source directory. Run
-`make` on its own to see the list of available targets. Before your first
-install, run `make init` — it writes `conf/conf.yaml` from the sample and fills
-in your login and desktop session (or copy `conf/conf.yaml.sample` to
-`conf/conf.yaml` by hand) — then edit it as described above.
+`sudo make` (or `make`) to run `init` if needed, build the binaries, and
+install. Run `make help` to see the list of available targets.
 
 `make init` runs the setup wizard to create an initial
 `conf/conf.yaml`. It will refuse to run if this file already exists. 
 
-`make install` is what you'll use most of the time. It rebuilds all four
-binaries and reinstalls glocker in place. If glocker is already running, it
-stops the daemon, swaps in the new binaries and config, and starts it again.
-This is also how you apply changes after editing
-`conf/conf.yaml`. Remember, if you've edited your
-`/etc/glocker/config.yaml` and then run `make install`, the version in
-`conf/conf.yaml` will overwrite the one in `/etc/`.
-
-`make full-install` does the same thing but first refreshes the blocklists
-(see below). Use it for a first install or when you want the public lists
-pulled in fresh; for everyday config edits, `make install` is enough since
-it skips the (slow) blocklist download.
-
-The install command also installs a prebuilt and signed browser
-extension for firefox. This will prevent you from opening incognito
-windows on all FF profiles and also block you from accessing sites
-that contain restricted keywords which we define in the config.
+`make install` rebuilds all four binaries and reinstalls glocker in place.
+If glocker is already running, it stops the daemon, swaps in the new binaries
+and config, and starts it again.
 
 A note on privileges. Glocker's binary is a normal, non-setuid
 program; the enforcement daemon runs as root under systemd. Everyday
-commands — `glocker -status`, `-unblock`, `-extend`, `-panic` and the
+commands — `glocker -status`, `-focus`, `-pause`, `-resume`, `-panic` and the
 like — reach the daemon over a socket owned by the `glocker` group,
 and the installer adds your user to that group. **Group membership
 only takes effect on your next login**, so log out and back in once
@@ -644,16 +539,6 @@ after your first install, otherwise those commands are refused until
 you do. The few commands that can disable enforcement or re-push data
 — `-uninstall`, `-resync` — still require real root, so run them with
 `sudo`.
-
-
-The blocklists are handled by `update_domains.py`, run for you by `make
-update-blocklists` (which `full-install` calls). It downloads several large
-public domain lists (StevenBlack, Hagezi, etc.) and writes them into
-`conf.d/` as YAML files, which `conf.yaml` pulls in via `!include`. This is
-what keeps the blocking list current without you having to maintain
-thousands of domains by hand. You can run it on its own whenever you want to
-update the lists. You can also manage the files which are included by
-editing the config file.
 
 There is no `make uninstall`. Uninstallation is done directly through the
 glocker command, `sudo glocker -uninstall {reason}`, as described in the
@@ -719,8 +604,8 @@ The *Vulnerability map* gives you a hour x day view of when you're
 most vulnerable. You get insights like you mostly mess up on weekend
 nights etc. 
 
-*Unblocks* gives you a list of the times you used the `-unblock` or
-`-extend` commands. 
+*Unblocks* shows historical records from older versions that used `-unblock`
+or `-extend`. 
 
 *Ignored violations* shows the list of false positives. You can later
 whitelist these domains or something else to make it reflect your
@@ -813,11 +698,8 @@ grouped into
    in your bedtime window and you'll start sleeping earlier. 
 1. Uninstalls - If you uninstall too often, it will be highlighted
    here. 
-1. Repeated unblocks - If you keep unblocking (say) Youtube and
-   wasting time, you'll notice it here. 
-1. Repeated extensions - If you grant extensions (`-extend`) multiple
-   times in this window, you'll notice it here and you'll get a
-   suggestion to disallow it for a period of time
+1. Repeated pauses / historical unblocks - Repeated interruptions show
+   up here.
 
 Going through the suggestions and making the fixes will reduce errant
 behaviour and give you control over yourself.
