@@ -356,13 +356,13 @@ func Active(s System) bool {
 	return err == nil
 }
 
-// SyncPolkitAdmin writes or removes glocker's focus-only polkit rule
+// SyncPolkitAdmin writes or removes glocker's focus-only polkit admin rule
 // (00-glocker.rules) and always cleans up the legacy 40-glocker.rules file.
 // Outside active focus (allowed=true), 00-glocker.rules is removed so native
 // distro polkit handles everything identically to before glocker was installed.
-// During active focus (allowed=false), it denies root-escalation and service-
-// control actions and returns ["unix-user:root"] from addAdminRule with zero
-// desktop allowlist. No-op when PolkitRulesDir does not exist.
+// During active focus (allowed=false), it returns ["unix-user:root"] from
+// addAdminRule with no hardcoded action or program list. No-op when
+// PolkitRulesDir does not exist.
 func SyncPolkitAdmin(s System, user string, allowed bool) error {
 	if s.PolkitRulesDir == "" {
 		return nil
@@ -380,22 +380,7 @@ func SyncPolkitAdmin(s System, user string, allowed bool) error {
 		}
 		return nil
 	}
-	quotedUser, err := json.Marshal(user)
-	if err != nil {
-		return fmt.Errorf("encoding polkit user: %w", err)
-	}
-	content := "// Managed by glocker: block polkit privilege escalation during active focus.\n" +
-		"polkit.addRule(function(action, subject) {\n" +
-		"    if (subject.user === " + string(quotedUser) + " && (\n" +
-		"        action.id === \"org.freedesktop.policykit.exec\" ||\n" +
-		"        action.id === \"org.freedesktop.systemd1.manage-units\" ||\n" +
-		"        action.id === \"org.freedesktop.systemd1.manage-unit-files\" ||\n" +
-		"        action.id === \"org.freedesktop.udisks2.filesystem-fstab\" ||\n" +
-		"        action.id === \"org.debian.apt.upgrade-packages\"\n" +
-		"    )) {\n" +
-		"        return polkit.Result.NO;\n" +
-		"    }\n" +
-		"});\n\n" +
+	content := "// Managed by glocker: block polkit admin authentication during active focus.\n" +
 		"polkit.addAdminRule(function(action, subject) {\n" +
 		"    return [\"unix-user:root\"];\n" +
 		"});\n"

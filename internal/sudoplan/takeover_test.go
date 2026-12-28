@@ -441,8 +441,8 @@ func TestSyncPolkitAdminFocusOnly(t *testing.T) {
 		}
 	}
 
-	// Disallowed writes 00-glocker.rules (mode 0644) with deny rules and root admin rule,
-	// and NO desktop allowlist.
+	// Disallowed writes 00-glocker.rules (mode 0644) with root admin rule only,
+	// and NO hardcoded action/program list.
 	if err := SyncPolkitAdmin(s, "alice", false); err != nil {
 		t.Fatalf("SyncPolkitAdmin(false): %v", err)
 	}
@@ -454,21 +454,13 @@ func TestSyncPolkitAdminFocusOnly(t *testing.T) {
 		t.Fatalf("polkit rule mode = %o, want 0644", info.Mode().Perm())
 	}
 	content := read(t, s.polkitRule())
-	for _, want := range []string{
-		`org.freedesktop.policykit.exec`,
-		`org.freedesktop.systemd1.manage-units`,
-		`org.freedesktop.systemd1.manage-unit-files`,
-		`org.freedesktop.udisks2.filesystem-fstab`,
-		`org.debian.apt.upgrade-packages`,
-		`return polkit.Result.NO;`,
-		`return ["unix-user:root"];`,
-	} {
-		if !strings.Contains(content, want) {
-			t.Fatalf("focus polkit rule missing %q:\n%s", want, content)
-		}
+	if !strings.Contains(content, `return ["unix-user:root"];`) {
+		t.Fatalf("focus polkit rule missing root admin rule:\n%s", content)
 	}
-	if strings.Contains(content, "NetworkManager") || strings.Contains(content, "polkit.Result.YES") {
-		t.Fatalf("focus polkit rule must not carry a desktop allowlist:\n%s", content)
+	for _, gone := range []string{"addRule", "policykit.exec", "NetworkManager", "polkit.Result.YES"} {
+		if strings.Contains(content, gone) {
+			t.Fatalf("focus polkit rule must not contain %q:\n%s", gone, content)
+		}
 	}
 
 	// Missing PolkitRulesDir is a no-op and does not create the directory.
