@@ -506,7 +506,8 @@ func TestTakeoverRerunDedupsAndKeepsExistingOnFailure(t *testing.T) {
 func TestSyncPolkitAdminAndRestore(t *testing.T) {
 	s := fakeSystem(t, ubuntuRelease, "root ALL=(ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n", "sudo:x:27:alice\n", nil)
 
-	// Allowed writes 40-glocker.rules with mode 0644 and the expected user rule.
+	// Allowed writes 40-glocker.rules with mode 0644, admin rule, safe desktop actions,
+	// and root-adjacent actions.
 	if err := SyncPolkitAdmin(s, "alice", true); err != nil {
 		t.Fatalf("SyncPolkitAdmin(true): %v", err)
 	}
@@ -517,16 +518,43 @@ func TestSyncPolkitAdminAndRestore(t *testing.T) {
 	if info.Mode().Perm() != 0o644 {
 		t.Fatalf("polkit rule mode = %o, want 0644", info.Mode().Perm())
 	}
-	if got := read(t, s.polkitRule()); !strings.Contains(got, `return ["unix-user:alice"];`) {
-		t.Fatalf("unexpected polkit rule content:\n%s", got)
+	allowedContent := read(t, s.polkitRule())
+	for _, want := range []string{
+		`return ["unix-user:alice"];`,
+		`org.freedesktop.NetworkManager.settings.modify.system`,
+		`org.freedesktop.packagekit.upgrade-system`,
+		`org.gtk.vfs.file-operations-helper`,
+	} {
+		if !strings.Contains(allowedContent, want) {
+			t.Fatalf("allowed polkit rule missing %q:\n%s", want, allowedContent)
+		}
 	}
 
-	// Disallowed removes 40-glocker.rules.
+	// Disallowed keeps safe desktop actions passwordless, while dropping admin rule
+	// and root-adjacent actions.
 	if err := SyncPolkitAdmin(s, "alice", false); err != nil {
 		t.Fatalf("SyncPolkitAdmin(false): %v", err)
 	}
+	lockedContent := read(t, s.polkitRule())
+	if !strings.Contains(lockedContent, `org.freedesktop.NetworkManager.settings.modify.system`) {
+		t.Fatalf("locked polkit rule missing safe desktop action:\n%s", lockedContent)
+	}
+	for _, gone := range []string{
+		`addAdminRule`,
+		`org.freedesktop.packagekit.upgrade-system`,
+		`org.gtk.vfs.file-operations-helper`,
+	} {
+		if strings.Contains(lockedContent, gone) {
+			t.Fatalf("locked polkit rule must omit %q:\n%s", gone, lockedContent)
+		}
+	}
+
+	// RemovePolkitAdmin deletes 40-glocker.rules completely.
+	if err := RemovePolkitAdmin(s); err != nil {
+		t.Fatalf("RemovePolkitAdmin: %v", err)
+	}
 	if _, err := os.Stat(s.polkitRule()); !os.IsNotExist(err) {
-		t.Fatalf("expected polkit rule removed when disallowed, err=%v", err)
+		t.Fatalf("expected polkit rule removed by RemovePolkitAdmin, err=%v", err)
 	}
 
 	// Missing PolkitRulesDir is a no-op and does not create the directory.

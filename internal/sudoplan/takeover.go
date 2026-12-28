@@ -338,10 +338,11 @@ func WriteLine(s System, line string) error {
 			line+" "+config.SudoersMarker+"\n")
 }
 
-// SyncPolkitAdmin writes or removes glocker's polkit admin rule so desktop
-// prompts (GNOME Settings, PackageKit, etc.) accept the taken-over user's
-// password while sudo is allowed, and fall back to denying admin auth while
-// sudo is locked. No-op when PolkitRulesDir does not exist on the host.
+// SyncPolkitAdmin writes or removes glocker's polkit rule so taken-over users
+// keep Ubuntu's passwordless desktop actions (Wi-Fi, GNOME Settings, mounts,
+// Thunderbolt, printers) even during focus, while admin prompts and
+// root-adjacent actions (apt/PackageKit, fwupd, GVfs admin, fstab) are only
+// allowed outside active focus. No-op when PolkitRulesDir does not exist.
 func SyncPolkitAdmin(s System, user string, allowed bool) error {
 	if s.PolkitRulesDir == "" {
 		return nil
@@ -350,21 +351,66 @@ func SyncPolkitAdmin(s System, user string, allowed bool) error {
 		return nil
 	}
 	rulePath := s.polkitRule()
-	if !allowed || strings.TrimSpace(user) == "" {
+	if strings.TrimSpace(user) == "" {
 		if err := os.Remove(rulePath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing %s: %w", rulePath, err)
 		}
 		return nil
 	}
-	quoted, err := json.Marshal("unix-user:" + user)
+	quotedUser, err := json.Marshal(user)
 	if err != nil {
 		return fmt.Errorf("encoding polkit user: %w", err)
 	}
-	content := "// Managed by glocker: allow the taken-over user to authenticate for polkit\n" +
-		"// admin prompts while sudo is allowed (outside active focus).\n" +
-		"polkit.addAdminRule(function(action, subject) {\n" +
-		"    return [" + string(quoted) + "];\n" +
-		"});\n"
+	quotedAdmin, err := json.Marshal("unix-user:" + user)
+	if err != nil {
+		return fmt.Errorf("encoding polkit admin user: %w", err)
+	}
+
+	var b strings.Builder
+	b.WriteString("// Managed by glocker: preserve desktop polkit rules for the taken-over user.\n")
+	if allowed {
+		b.WriteString("polkit.addAdminRule(function(action, subject) {\n")
+		b.WriteString("    return [" + string(quotedAdmin) + "];\n")
+		b.WriteString("});\n\n")
+	}
+	b.WriteString("polkit.addRule(function(action, subject) {\n")
+	b.WriteString("    if (subject.local && subject.active && subject.user === " + string(quotedUser) + ") {\n")
+	b.WriteString("        if (action.id === \"org.freedesktop.NetworkManager.settings.modify.system\" ||\n")
+	b.WriteString("            action.id === \"org.gnome.controlcenter.datetime.configure\" ||\n")
+	b.WriteString("            action.id === \"com.canonical.controlcenter.datetime.configure\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-time\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-timezone\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-local-rtc\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.timedate1.set-ntp\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.locale1.set-locale\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.locale1.set-keyboard\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.hostname1.set-static-hostname\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.hostname1.set-hostname\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.ModemManager1.Device.Control\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.udisks2.filesystem-mount-system\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.udisks2.encrypted-unlock-system\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.bolt.enroll\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.bolt.authorize\" ||\n")
+	b.WriteString("            action.id === \"org.freedesktop.bolt.manage\" ||\n")
+	b.WriteString("            action.id === \"org.gnome.cpufreqselector\" ||\n")
+	b.WriteString("            action.id === \"com.ubuntu.whoopsiepreferences.change\" ||\n")
+	b.WriteString("            action.id.indexOf(\"org.opensuse.cupspkhelper.mechanism.\") === 0) {\n")
+	b.WriteString("            return polkit.Result.YES;\n")
+	b.WriteString("        }\n")
+	if allowed {
+		b.WriteString("        if (action.id === \"org.debian.apt.upgrade-packages\" ||\n")
+		b.WriteString("            action.id === \"org.freedesktop.packagekit.upgrade-system\" ||\n")
+		b.WriteString("            action.id === \"org.freedesktop.packagekit.trigger-offline-update\" ||\n")
+		b.WriteString("            action.id === \"org.freedesktop.fwupd.update-internal\" ||\n")
+		b.WriteString("            action.id === \"org.gtk.vfs.file-operations-helper\" ||\n")
+		b.WriteString("            action.id === \"org.freedesktop.udisks2.filesystem-fstab\") {\n")
+		b.WriteString("            return polkit.Result.YES;\n")
+		b.WriteString("        }\n")
+	}
+	b.WriteString("    }\n")
+	b.WriteString("});\n")
+
+	content := b.String()
 	if cur, err := os.ReadFile(rulePath); err == nil && string(cur) == content {
 		return nil
 	}
