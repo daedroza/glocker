@@ -22,7 +22,7 @@ import (
 var (
 	procDir    = "/proc"
 	killSignal = syscall.Kill
-	graceWait  = 2 * time.Second
+	graceWait  = 10 * time.Second
 	gracePoll  = 50 * time.Millisecond
 )
 
@@ -84,6 +84,7 @@ func terminateMatching(programName string) (killed []string, matched int) {
 
 	type procMatch struct {
 		pid  int
+		ppid int
 		name string
 	}
 	selfPID := os.Getpid()
@@ -126,7 +127,7 @@ func terminateMatching(programName string) (killed []string, matched int) {
 		if !isMatch {
 			continue
 		}
-		matches = append(matches, procMatch{pid: pid, name: comm})
+		matches = append(matches, procMatch{pid: pid, ppid: readProcPPID(pidPath, buf), name: comm})
 	}
 
 	matched = len(matches)
@@ -134,38 +135,123 @@ func terminateMatching(programName string) (killed []string, matched int) {
 		return nil, 0
 	}
 
-	// Send SIGTERM to every match first so the grace wait runs once in parallel.
-	var pending []int
+	// Send SIGTERM to root matched processes first so parents (e.g. Firefox's
+	// main process) can cleanly flush state and shut down their children before
+	// we signal survivors directly.
+	matchSet := make(map[int]bool, len(matches))
+	matchByPID := make(map[int]procMatch, len(matches))
 	for _, m := range matches {
+		matchSet[m.pid] = true
+		matchByPID[m.pid] = m
+	}
+
+	var roots, children []procMatch
+	for _, m := range matches {
+		if !matchSet[m.ppid] {
+			roots = append(roots, m)
+		} else {
+			children = append(children, m)
+		}
+	}
+	if len(roots) == 0 {
+		roots = matches
+		children = nil
+	}
+
+	termed := make(map[int]bool, len(matches))
+	rootSet := make(map[int]bool, len(roots))
+	rootsTermed := 0
+	for _, m := range roots {
+		rootSet[m.pid] = true
 		if err := killSignal(m.pid, syscall.SIGTERM); err == nil {
+			termed[m.pid] = true
+			rootsTermed++
 			killed = append(killed, fmt.Sprintf("%s (PID: %d)", m.name, m.pid))
-			pending = append(pending, m.pid)
 			log.Printf("KILLED PROGRAM: %s (PID: %d) - matched filter: %s", m.name, m.pid, programName)
+		}
+	}
+
+	var pending []int
+	if rootsTermed > 0 {
+		for _, m := range matches {
+			pending = append(pending, m.pid)
+		}
+	} else {
+		for _, m := range children {
+			pending = append(pending, m.pid)
 		}
 	}
 	if len(pending) == 0 {
 		return killed, matched
 	}
 
-	// Wait up to graceWait, returning early if all processes exit.
+	// Wait up to graceWait, returning early if all processes exit. Once no root
+	// remains alive, send SIGTERM to any surviving child before escalating to SIGKILL.
 	deadline := time.Now().Add(graceWait)
 	for len(pending) > 0 {
 		alive := pending[:0]
+		rootAlive := false
 		for _, pid := range pending {
 			if killSignal(pid, 0) == nil {
 				alive = append(alive, pid)
+				if rootSet[pid] {
+					rootAlive = true
+				}
 			}
 		}
 		pending = alive
-		if len(pending) == 0 || !time.Now().Before(deadline) {
+		if len(pending) == 0 {
+			break
+		}
+		if !rootAlive {
+			for _, pid := range pending {
+				if termed[pid] {
+					continue
+				}
+				if err := killSignal(pid, syscall.SIGTERM); err == nil {
+					termed[pid] = true
+					m := matchByPID[pid]
+					killed = append(killed, fmt.Sprintf("%s (PID: %d)", m.name, m.pid))
+					log.Printf("KILLED PROGRAM: %s (PID: %d) - matched filter: %s", m.name, m.pid, programName)
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(gracePoll)
 	}
 	for _, pid := range pending {
-		_ = killSignal(pid, syscall.SIGKILL)
+		if err := killSignal(pid, syscall.SIGKILL); err == nil && !termed[pid] {
+			termed[pid] = true
+			m := matchByPID[pid]
+			killed = append(killed, fmt.Sprintf("%s (PID: %d)", m.name, m.pid))
+			log.Printf("KILLED PROGRAM: %s (PID: %d) - matched filter: %s", m.name, m.pid, programName)
+		}
 	}
 	return killed, matched
+}
+
+// readProcPPID reads the parent PID from /proc/<pid>/stat, returning 0 on error
+// so fake /proc trees without stat files remain compatible.
+func readProcPPID(pidPath string, buf []byte) int {
+	data, err := readProcFile(pidPath+"/stat", buf)
+	if err != nil {
+		return 0
+	}
+	idx := bytes.LastIndexByte(data, ')')
+	if idx < 0 || idx+1 >= len(data) {
+		return 0
+	}
+	fields := bytes.Fields(data[idx+1:])
+	if len(fields) < 2 {
+		return 0
+	}
+	ppid, ok := parsePID(string(fields[1]))
+	if !ok {
+		return 0
+	}
+	return ppid
 }
 
 func parsePID(name string) (int, bool) {

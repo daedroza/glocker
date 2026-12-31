@@ -156,13 +156,13 @@ func TestKillOnBlock_TerminatesMatchingProcess(t *testing.T) {
 	cfg := &config.Config{Domains: config.DomainsConfig{KillOnBlock: []string{name}}}
 	KillOnBlock(cfg)
 
-	// KillOnBlock sends TERM then KILL after a 2s grace period; wait for exit.
+	// KillOnBlock sends TERM then KILL after a 10s grace period; wait for exit.
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done:
 		// Process exited (killed) — success.
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("process %q was not terminated by KillOnBlock", name)
 	}
 }
@@ -254,4 +254,127 @@ func TestTerminateMatching_ProcSpacesExeSelfAndParallelGrace(t *testing.T) {
 	if len(killed9) != 1 || killed9[0] != 201 {
 		t.Fatalf("SIGKILL sent to %v, want [201]", killed9)
 	}
+}
+
+func TestTerminateMatching_ParentFirstGracefulShutdown(t *testing.T) {
+	mkTree := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		mkProc := func(pid, ppid int, comm, exeTarget string) {
+			p := filepath.Join(dir, fmt.Sprintf("%d", pid))
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(p, "comm"), []byte(comm+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stat := fmt.Sprintf("%d (%s) S %d 1 1 0 -1 0 0 0 0 0\n", pid, comm, ppid)
+			if err := os.WriteFile(filepath.Join(p, "stat"), []byte(stat), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if exeTarget != "" {
+				if err := os.Symlink(exeTarget, filepath.Join(p, "exe")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		mkProc(300, 1, "firefox", "/usr/lib/firefox/firefox")
+		mkProc(301, 300, "Web Content", "/usr/lib/firefox/firefox")
+		return dir
+	}
+
+	t.Run("parent exits and takes child with it", func(t *testing.T) {
+		origProc, origKill := procDir, killSignal
+		origWait, origPoll := graceWait, gracePoll
+		procDir = mkTree(t)
+		graceWait = 50 * time.Millisecond
+		gracePoll = 5 * time.Millisecond
+		t.Cleanup(func() {
+			procDir, killSignal = origProc, origKill
+			graceWait, gracePoll = origWait, origPoll
+		})
+
+		alive := map[int]bool{300: true, 301: true}
+		var termed, killed9 []int
+		killSignal = func(pid int, sig syscall.Signal) error {
+			if sig == 0 {
+				if alive[pid] {
+					return nil
+				}
+				return syscall.ESRCH
+			}
+			if sig == syscall.SIGTERM {
+				termed = append(termed, pid)
+				if pid == 300 {
+					alive[300] = false
+					alive[301] = false
+				}
+			}
+			if sig == syscall.SIGKILL {
+				killed9 = append(killed9, pid)
+			}
+			return nil
+		}
+
+		killed, matched := terminateMatching("firefox")
+		if matched != 2 || len(killed) != 1 {
+			t.Fatalf("got matched=%d killed=%v, want matched=2 killed=1 (parent only)", matched, killed)
+		}
+		if len(termed) != 1 || termed[0] != 300 {
+			t.Fatalf("SIGTERM sent to %v, want [300]", termed)
+		}
+		if len(killed9) != 0 {
+			t.Fatalf("SIGKILL sent to %v, want none", killed9)
+		}
+	})
+
+	t.Run("orphaned child gets SIGTERM before SIGKILL", func(t *testing.T) {
+		origProc, origKill := procDir, killSignal
+		origWait, origPoll := graceWait, gracePoll
+		procDir = mkTree(t)
+		graceWait = 30 * time.Millisecond
+		gracePoll = 5 * time.Millisecond
+		t.Cleanup(func() {
+			procDir, killSignal = origProc, origKill
+			graceWait, gracePoll = origWait, origPoll
+		})
+
+		alive := map[int]bool{300: true, 301: true}
+		type sigEvent struct {
+			pid int
+			sig syscall.Signal
+		}
+		var events []sigEvent
+		killSignal = func(pid int, sig syscall.Signal) error {
+			if sig == 0 {
+				if alive[pid] {
+					return nil
+				}
+				return syscall.ESRCH
+			}
+			events = append(events, sigEvent{pid, sig})
+			if sig == syscall.SIGTERM && pid == 300 {
+				alive[300] = false
+			}
+			return nil
+		}
+
+		_, matched := terminateMatching("firefox")
+		if matched != 2 {
+			t.Fatalf("got matched=%d, want 2", matched)
+		}
+		want := []sigEvent{
+			{300, syscall.SIGTERM},
+			{301, syscall.SIGTERM},
+			{301, syscall.SIGKILL},
+		}
+		if len(events) != len(want) {
+			t.Fatalf("events=%v, want %v", events, want)
+		}
+		for i := range want {
+			if events[i] != want[i] {
+				t.Fatalf("events[%d]=%v, want %v (full: %v)", i, events[i], want[i], events)
+			}
+		}
+	})
 }
