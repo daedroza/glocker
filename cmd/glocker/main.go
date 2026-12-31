@@ -711,9 +711,16 @@ func main() {
 		log.Fatalf("Failed to setup IPC: %v", err)
 	}
 
+	// Daemon-lifetime context, cancelled on shutdown so background workers and
+	// child processes (the usage capture agent) are torn down cleanly rather
+	// than orphaned.
+	daemonCtx, cancelDaemon := context.WithCancel(context.Background())
+	defer cancelDaemon()
+
 	// Start monitoring goroutines unconditionally; each idles when focus is
 	// inactive or its focus toggle is off.
 	go monitoring.MonitorForbiddenPrograms(cfg)
+	go monitoring.RunExecBlocker(daemonCtx, cfg)
 	go monitoring.MonitorViolations(cfg)
 
 	if cfg.Panic.Enabled {
@@ -726,11 +733,6 @@ func main() {
 	if cfg.Content.Monitoring.Enabled {
 		go web.StartWebTrackingServer(cfg)
 	}
-
-	// Daemon-lifetime context, cancelled on shutdown so child processes (the
-	// usage capture agent) are torn down cleanly rather than orphaned.
-	daemonCtx, cancelDaemon := context.WithCancel(context.Background())
-	defer cancelDaemon()
 
 	// Start the arbtt-style usage tracker. The daemon can't capture the desktop
 	// itself (the user's session bus refuses a root connection on dbus-broker, and
@@ -759,6 +761,7 @@ func main() {
 	// Initial enforcement - sync browser policies and sudoers state
 	log.Println("Performing initial enforcement...")
 	enforcement.InitialEnforcement(cfg)
+	monitoring.NotifyExecBlocker()
 
 	// Main enforcement loop - reconcile focus transitions and retry any failed
 	// applies. Fixed internal cadence to avoid NewTicker(0).
@@ -803,12 +806,15 @@ func main() {
 		select {
 		case <-ticker.C:
 			enforcement.EnforcementCheck(cfg)
+			monitoring.NotifyExecBlocker()
 			armFocusTimer()
 		case <-state.FocusChanged:
 			enforcement.EnforcementCheck(cfg)
+			monitoring.NotifyExecBlocker()
 			armFocusTimer()
 		case <-focusTimer.C:
 			enforcement.EnforcementCheck(cfg)
+			monitoring.NotifyExecBlocker()
 			armFocusTimer()
 		case sig := <-sigChan:
 			log.Printf("Received signal %v, shutting down...", sig)

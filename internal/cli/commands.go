@@ -460,6 +460,7 @@ func ProcessBlockAppRequest(cfg *config.Config, programsStr string) {
 		log.Printf("APP BLOCKED: %s (killed on sight)", name)
 	}
 	state.ProgramsMu.Unlock()
+	monitoring.NotifyExecBlocker()
 	// Record for -status visibility (enforcement reads cfg.Programs.List above;
 	// this list is display-only, mirroring runtime -block domains).
 	enforcement.AddRuntimePrograms(added)
